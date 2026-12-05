@@ -1,0 +1,15 @@
+{
+  "name": "velageist-forge",
+  "version": "0.1.0",
+  "description": "Velageist — Codegeist 2026 Forge App (rovo:mcp + rovo:agent + Jira Issue Panel) bridging Atlassian context with local multi-agent coding workspaces.",
+  "main": "src/index.js",
+  "license": "MIT",
+  "dependencies": {
+    "@forge/api": "^6.0.0",
+    "@forge/bridge": "^5.0.0",
+    "@forge/kvs": "^2.1.3",
+    "@forge/react": "^11.0.0",
+    "@forge/resolver": "^1.6.0",
+    "react": "^18.3.1"
+  }
+}

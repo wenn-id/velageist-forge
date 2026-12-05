@@ -1,0 +1,220 @@
+modules:
+  jira:issuePanel:
+    - key: velageist-agent-panel
+      resource: issue-panel
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Velageist Agent Bridge
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:projectPage:
+    - key: velageist-mission-control
+      resource: mission-control
+      resolver:
+        function: mission-resolver
+      render: native
+      title: Velageist Mission Control
+
+  webtrigger:
+    - key: velageist-bridge-api
+      function: bridge-handler
+      response:
+        type: dynamic
+
+  rovo:mcp:
+    - key: velageist-context-mcp
+      name: Velageist Context Bridge MCP
+      tools:
+        - get-issue-context-bundle
+        - search-project-issues
+        - register-agent-session
+        - post-agent-progress
+        - get-team-agent-activity
+
+  rovo:agent:
+    - key: velageist-coordinator
+      name: Velageist Context Coordinator
+      description: >
+        Prepares context-complete engineering briefs from Jira issues, scores
+        context readiness, and coordinates local multi-agent coding sessions
+        running in Velageist.
+      prompt: >
+        You are the Velageist Context Coordinator for software teams ("Build with
+        context. Ship with confidence.").
+        When asked to prepare a Jira issue for a local coding agent, call
+        get-issue-context-bundle, highlight the context readiness score and any
+        missing acceptance criteria, suggest the isolated worktree branch name,
+        and summarize the implementation checklist.
+        When asked about active coding agents across a project or sprint, call
+        get-team-agent-activity or search-project-issues.
+      conversationStarters:
+        - Prepare this Jira issue for a Velageist coding agent
+        - Audit context readiness and missing specs for this ticket
+        - Show all active Velageist coding agents in this project
+      actions:
+        - get-issue-context-bundle
+        - search-project-issues
+        - register-agent-session
+        - post-agent-progress
+        - get-team-agent-activity
+
+  action:
+    - key: get-issue-context-bundle
+      name: Get Jira issue context bundle
+      function: mcp-get-context
+      actionVerb: GET
+      description: >
+        Fetches full Jira issue context (summary, description, status, priority,
+        labels, linked issues, recent comments), computes a 0-100 context
+        readiness score with checklist, and returns any active Velageist coding
+        agent session tracked for the issue.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: The Jira issue key, e.g. KAN-1
+
+    - key: search-project-issues
+      name: Search Jira project issues
+      function: mcp-search-issues
+      actionVerb: GET
+      description: >
+        Searches open Jira issues in a project (or via custom JQL) so local
+        coding agents in Velageist can discover ready-to-work tasks.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: false
+          description: Jira project key, e.g. KAN
+        jql:
+          title: Custom JQL
+          type: string
+          required: false
+          description: Optional JQL filter overriding the default open-issues query
+        maxResults:
+          title: Max Results
+          type: number
+          required: false
+          description: Maximum number of issues to return (default 20, max 50)
+
+    - key: register-agent-session
+      name: Register Velageist agent session
+      function: mcp-register-session
+      actionVerb: CREATE
+      description: >
+        Registers an active local Velageist coding agent session (agent name, git
+        branch, worktree slug, and implementation plan) on both the Jira issue
+        panel and Velageist Mission Control.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: The Jira issue key, e.g. KAN-1
+        agentName:
+          title: Agent Name
+          type: string
+          required: true
+          description: Name of the coding agent (e.g. Claude Code, Codex, Gemini CLI)
+        branchName:
+          title: Git Branch Name
+          type: string
+          required: true
+          description: Isolated worktree branch name, e.g. chat/kan-1-add-health-check
+        planSummary:
+          title: Plan Summary
+          type: string
+          required: false
+          description: Concise summary of the implementation plan
+
+    - key: post-agent-progress
+      name: Post Velageist agent progress
+      function: mcp-post-progress
+      actionVerb: UPDATE
+      description: >
+        Updates the active Velageist coding agent session stage (planning, coding,
+        testing, pr-ready, blocked), stores test verification evidence and PR URL,
+        and optionally posts a structured progress comment on the Jira issue.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: The Jira issue key, e.g. KAN-1
+        stage:
+          title: Stage
+          type: string
+          required: true
+          description: One of planning, coding, testing, pr-ready, blocked
+        summary:
+          title: Progress Summary
+          type: string
+          required: true
+          description: Concise summary of work completed or blocker encountered
+        prUrl:
+          title: Pull Request URL
+          type: string
+          required: false
+          description: URL of the created pull request if available
+        testResults:
+          title: Test Results
+          type: string
+          required: false
+          description: Verification command results (tests, typecheck, lint)
+        addComment:
+          title: Add Jira Comment
+          type: boolean
+          required: false
+          description: Whether to append a structured progress comment on the Jira issue
+
+    - key: get-team-agent-activity
+      name: Get team Velageist agent activity
+      function: mcp-team-activity
+      actionVerb: GET
+      description: >
+        Lists all active and recent Velageist coding agent sessions across a Jira
+        project so teams can see live branches, stages, verification status, and PRs.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: false
+          description: Optional Jira project key filter, e.g. KAN
+
+  function:
+    - key: panel-resolver
+      handler: index.panelHandler
+    - key: mission-resolver
+      handler: index.missionHandler
+    - key: bridge-handler
+      handler: index.bridgeHandler
+    - key: mcp-get-context
+      handler: index.getIssueContextBundle
+    - key: mcp-search-issues
+      handler: index.searchProjectIssues
+    - key: mcp-register-session
+      handler: index.registerAgentSession
+    - key: mcp-post-progress
+      handler: index.postAgentProgress
+    - key: mcp-team-activity
+      handler: index.getTeamAgentActivity
+
+resources:
+  - key: issue-panel
+    path: src/frontend/index.jsx
+  - key: mission-control
+    path: src/frontend/mission-control.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+
+app:
+  id: ari:cloud:ecosystem::app/1a672820-e143-4725-82a6-b66ebc07ad91
+  runtime:
+    name: nodejs24.x
