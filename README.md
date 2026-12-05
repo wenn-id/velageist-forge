@@ -3,11 +3,14 @@
 > **Build with context. Ship with confidence.**
 > Velageist bridges Atlassian Jira & Rovo context directly into isolated local multi-agent coding workspaces using **Atlassian Forge (`jira:issuePanel`, `jira:projectPage`, `rovo:mcp`, `rovo:agent`, `webtrigger`, `@forge/kvs`)**, an open-source **`SKILL.md`**, and the **Velageist Desktop Client**.
 
-## Live Deployment
+## Repositories & Live Deployment
 
+- **Forge App & Open Skill Repo (100% original Codegeist 2026 code):** https://github.com/wenn-id/velageist-forge
+- **Velageist Desktop Client Repo (MIT fork of `gnoviawan/troupe`):** https://github.com/wenn-id/velageist-client (branch `feat/velageist-codegeist`)
 - **Forge App ID:** `ari:cloud:ecosystem::app/1a672820-e143-4725-82a6-b66ebc07ad91`
-- **Installed Jira Site:** `https://velageist.atlassian.net`
-- **Forge Web Trigger Bridge URL:** `https://1a672820-e143-4725-82a6-b66ebc07ad91.hello.atlassian-dev.net/x1/rkpKgSdwfRKyNEG2JeC6kvXoW3c`
+- **Deployed Environments:** `production` (v2.1.0, Up-to-date) & `development` on `https://velageist.atlassian.net`
+- **Production Forge Web Trigger Bridge URL:** `https://1a672820-e143-4725-82a6-b66ebc07ad91.hello.atlassian-dev.net/x1/rIwoeE0Lei1Z3_2c_22JCpM8tRM` *(protected by encrypted `@forge/kvs` workspace token)*
+- **Shareable Installation Link Console:** `https://developer.atlassian.com/console/myapps/1a672820-e143-4725-82a6-b66ebc07ad91/manage/distribution`
 
 ## Architecture
 
@@ -38,21 +41,35 @@ velageist-client/ (Fork of gnoviawan/troupe, MIT License)
 
 - `forge-app/` — Core Atlassian Forge application (`manifest.yml`, `src/index.js`, `src/frontend/index.jsx`, `src/frontend/mission-control.jsx`, `test/forge-logic.test.mjs`). **100% new code built for Codegeist 2026.**
 - `skills/velageist-atlassian-bridge/SKILL.md` — Open-source Agent Skill teaching external ACP/MCP coding agents how to pull Jira context, work in isolated worktrees, and post verified progress back to Jira.
-- `velageist-client/` — Fork of open-source [`gnoviawan/troupe`](https://github.com/gnoviawan/troupe) (MIT License), rebranded to **Velageist** and extended with `src/renderer/lib/velageist-jira/`, `src/renderer/stores/jira-bridge-store.ts`, and `src/renderer/components/jira/JiraBridgeModal.tsx`.
 - `CODEGEIST_SUBMISSION.md` — Complete Devpost submission copy & 4-minute demo video script.
+- Companion client repo: [`wenn-id/velageist-client`](https://github.com/wenn-id/velageist-client) — Fork of open-source [`gnoviawan/troupe`](https://github.com/gnoviawan/troupe) (MIT License), rebranded to **Velageist** and extended with `src/renderer/lib/velageist-jira/`, `src/renderer/stores/jira-bridge-store.ts`, and `src/renderer/components/jira/JiraBridgeModal.tsx`.
 
 ## Attribution & Originality
 
-Velageist transparently builds its local multi-agent desktop companion on top of the open-source [`gnoviawan/troupe`](https://github.com/gnoviawan/troupe) workspace runtime (MIT License). All Atlassian Forge modules (`forge-app/`), MCP tools (`rovo:mcp`), Rovo Agent definitions, Agent Skills (`skills/`), and the Atlassian Jira Bridge modules inside `velageist-client/` are newly authored for Codegeist 2026.
+Velageist transparently builds its local multi-agent desktop companion on top of the open-source [`gnoviawan/troupe`](https://github.com/gnoviawan/troupe) workspace runtime (MIT License). All Atlassian Forge modules (`forge-app/`), MCP tools (`rovo:mcp`), Rovo Agent definitions, Agent Skills (`skills/`), and the Atlassian Jira Bridge modules inside `velageist-client` are newly authored for Codegeist 2026.
 
-## Quick Start (Test Live in 3 Minutes)
+## Quick Start & Verification
 
-1. Open your Jira project at `https://velageist.atlassian.net` and create a sample issue (e.g. `KAN-1`) with a description and acceptance criteria.
-2. Open **Velageist Mission Control** in the Jira project sidebar → click **Reveal Bridge Token** → copy the `vlg_...` token.
-3. Launch the Velageist Desktop Client locally:
-   ```powershell
-   cd velageist-client
-   bun run dev
-   ```
-4. Click **Jira Bridge** in the left rail (or press `Ctrl+K` → `Jira: Open Velageist Bridge`), paste your Bridge Token in **Bridge Setup**, and click **Test & Sync Issues**.
-5. Pick `KAN-1` and click **Start Working in Worktree** — watch the isolated Git worktree spawn and your live session appear immediately in Jira!
+### 1. Run Forge App Unit Tests & Lint
+```bash
+cd forge-app
+npm install
+npm test
+npm run lint
+```
+
+### 2. Deploy to Your Own Atlassian Site
+```bash
+forge login
+cd forge-app
+forge register "Velageist"
+forge deploy -e production
+forge install --site <your-site>.atlassian.net --product jira --environment production
+forge webtrigger create -f velageist-bridge-api -s <your-site>.atlassian.net -p jira -e production
+```
+
+### 3. Pair Velageist Desktop Client
+1. Open your Jira project → click **Velageist Mission Control** in the left sidebar → click **Reveal Bridge Token** → copy the `vlg_...` token.
+2. Launch the desktop client (`bun run dev` inside `velageist-client`).
+3. Click **Jira Bridge** in the left rail (or `Ctrl+K` → `Jira: Open Velageist Bridge`), enter your Forge Web Trigger URL + Bridge Token in **Bridge Setup**, and click **Test & Sync Issues**.
+4. Select any Jira ticket and click **Start Working in Worktree** — watch the isolated Git worktree spawn and live session status sync back to Jira!

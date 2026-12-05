@@ -8,8 +8,12 @@
 
 - **Forge App Name:** `Velageist`
 - **Forge App ID:** `ari:cloud:ecosystem::app/1a672820-e143-4725-82a6-b66ebc07ad91`
-- **Installed Jira Site:** `https://velageist.atlassian.net` (Development environment, Jira)
-- **Live Forge Web Trigger URL:** `https://1a672820-e143-4725-82a6-b66ebc07ad91.hello.atlassian-dev.net/x1/rkpKgSdwfRKyNEG2JeC6kvXoW3c`
+- **Installed Jira Site:** `https://velageist.atlassian.net` (`production` v2.1.0 + `development`, Jira)
+- **Production Forge Web Trigger URL:** `https://1a672820-e143-4725-82a6-b66ebc07ad91.hello.atlassian-dev.net/x1/rIwoeE0Lei1Z3_2c_22JCpM8tRM`
+- **Shareable Install Link Console (enable Sharing -> copy link for judges):** `https://developer.atlassian.com/console/myapps/1a672820-e143-4725-82a6-b66ebc07ad91/manage/distribution`
+- **Public GitHub Repos:**
+  - Forge App + `SKILL.md`: `https://github.com/wenn-id/velageist-forge`
+  - Desktop Client (MIT fork): `https://github.com/wenn-id/velageist-client` (`feat/velageist-codegeist`)
 - **Primary Category:** Apps for Software Teams
 - **Target Bonus Prizes:**
   - **Best App with Atlassian MCP** (`rovo:mcp` exposing 5 typed tools + open-source `skills/velageist-atlassian-bridge/SKILL.md`)
