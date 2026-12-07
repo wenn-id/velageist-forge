@@ -177,3 +177,43 @@ export function appendSpecTemplateToAdf(existingDoc, { issueKey, summary, accept
     content: [...baseContent, ...appended],
   };
 }
+
+export function buildAdfContextCoachComment({ issueKey, score, missing }) {
+  return {
+    type: 'doc',
+    version: 1,
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 3 },
+        content: [{ type: 'text', text: `Velageist Autonomous Context Coach — ${score}/100` }],
+      },
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: `${issueKey} currently has a low Context Readiness Score (${score}/100). Adding the missing engineering context below before dispatching to a developer or AI coding agent reduces rework:`,
+          },
+        ],
+      },
+      {
+        type: 'bulletList',
+        content: (missing || []).map((gap) => ({
+          type: 'listItem',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: String(gap) }] }],
+        })),
+      },
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'Tip: Open the Velageist Agent Bridge panel on this issue and click "Enrich Engineering Spec" to scaffold Acceptance Criteria & a Verification Plan in one click.',
+            marks: [{ type: 'em' }],
+          },
+        ],
+      },
+    ],
+  };
+}

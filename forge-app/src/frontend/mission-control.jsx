@@ -30,6 +30,12 @@ const STAGE_APPEARANCE = {
   blocked: 'removed',
 };
 
+const RISK_APPEARANCE = {
+  low: 'success',
+  medium: 'moved',
+  high: 'removed',
+};
+
 const CONFIDENCE_APPEARANCE = {
   verified: 'success',
   unverified: 'removed',
@@ -53,9 +59,19 @@ const ISSUES_HEAD = {
     { key: 'issue', content: 'Issue', isSortable: true },
     { key: 'summary', content: 'Summary' },
     { key: 'status', content: 'Jira Status', isSortable: true },
-    { key: 'readiness', content: 'Context Readiness', isSortable: true },
-    { key: 'gaps', content: 'Missing Context' },
+    { key: 'readiness', content: 'Readiness', isSortable: true },
+    { key: 'risk', content: 'Risk', isSortable: true },
     { key: 'action', content: 'Action' },
+  ],
+};
+
+const GUARD_HEAD = {
+  cells: [
+    { key: 'issue', content: 'Issue' },
+    { key: 'event', content: 'Trigger Event' },
+    { key: 'readiness', content: 'Readiness' },
+    { key: 'risk', content: 'Risk' },
+    { key: 'actions', content: 'Autonomous Actions Taken' },
   ],
 };
 
@@ -148,6 +164,7 @@ const MissionControlApp = () => {
 
   const sessions = data?.activity?.sessions || [];
   const issues = data?.issues || [];
+  const triggerFeed = data?.triggerFeed || [];
   const metrics = data?.metrics || {
     totalIssues: issues.length,
     avgScore: 0,
@@ -217,7 +234,7 @@ const MissionControlApp = () => {
 
   const issueRows = issues.map((issue) => {
     const score = issue.readiness?.score ?? 0;
-    const missing = issue.readiness?.missing || [];
+    const riskLevel = issue.risk?.riskLevel || 'low';
     return {
       key: issue.issueKey,
       cells: [
@@ -226,14 +243,14 @@ const MissionControlApp = () => {
         { key: 'status', content: <Lozenge appearance="inprogress">{issue.status}</Lozenge> },
         {
           key: 'readiness',
-          content: (
-            <Badge appearance={score >= 80 ? 'added' : 'important'}>{score}/100</Badge>
-          ),
+          content: <Badge appearance={score >= 80 ? 'added' : 'important'}>{score}/100</Badge>,
         },
         {
-          key: 'gaps',
+          key: 'risk',
           content: (
-            <Text>{missing.length > 0 ? missing.slice(0, 2).join(', ') : 'All checks passed'}</Text>
+            <Lozenge appearance={RISK_APPEARANCE[riskLevel] || 'default'}>
+              {String(riskLevel).toUpperCase()}
+            </Lozenge>
           ),
         },
         {
@@ -255,6 +272,43 @@ const MissionControlApp = () => {
     };
   });
 
+  const guardRows = triggerFeed.map((e, idx) => ({
+    key: `${e.issueKey}-${idx}`,
+    cells: [
+      { key: 'issue', content: <Lozenge appearance="default">{e.issueKey}</Lozenge> },
+      { key: 'event', content: <Text>{e.eventType}</Text> },
+      {
+        key: 'readiness',
+        content: (
+          <Badge appearance={e.readinessScore >= 80 ? 'added' : 'important'}>
+            {e.readinessScore}/100
+          </Badge>
+        ),
+      },
+      {
+        key: 'risk',
+        content: (
+          <Lozenge appearance={RISK_APPEARANCE[e.riskLevel] || 'default'}>
+            {String(e.riskLevel || 'low').toUpperCase()}
+          </Lozenge>
+        ),
+      },
+      {
+        key: 'actions',
+        content: (
+          <Text>
+            {[
+              e.appliedLabel ? `Labeled "${e.appliedLabel}"` : null,
+              e.coached ? 'Posted Context Coach comment' : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'Audited silently'}
+          </Text>
+        ),
+      },
+    ],
+  }));
+
   return (
     <Box padding="space.100">
       <Stack space="space.300">
@@ -262,8 +316,8 @@ const MissionControlApp = () => {
           <Stack space="space.050">
             <Heading as="h2">Velageist Mission Control — {data?.projectKey || 'Project'}</Heading>
             <Text>
-              Context-first multi-agent orchestration across Jira, Confluence, Rovo MCP, and local
-              isolated Git worktrees.
+              Autonomous Context Guard, Pre-Flight Risk Engine, Bi-Directional Confluence Specs,
+              and Local Multi-Agent Ship Verification.
             </Text>
           </Stack>
           <Button appearance="primary" onClick={loadData} isDisabled={busy}>
@@ -320,8 +374,9 @@ const MissionControlApp = () => {
         <Tabs id="velageist-mission-tabs">
           <TabList>
             <Tab>Live Agent Sessions ({sessions.length})</Tab>
-            <Tab>Backlog Readiness Audit ({issues.length})</Tab>
-            <Tab>Workflow Policy & Desktop Pairing</Tab>
+            <Tab>Backlog &amp; Risk Audit ({issues.length})</Tab>
+            <Tab>Autonomous Guard Feed ({triggerFeed.length})</Tab>
+            <Tab>Policy &amp; Desktop Pairing</Tab>
           </TabList>
 
           <TabPanel>
@@ -339,7 +394,7 @@ const MissionControlApp = () => {
           <TabPanel>
             <Box paddingBlockStart="space.200">
               <DynamicTable
-                caption="Project backlog Context Readiness Audit"
+                caption="Project backlog Context Readiness & Pre-Flight Risk Audit"
                 head={ISSUES_HEAD}
                 rows={issueRows}
                 rowsPerPage={12}
@@ -350,9 +405,21 @@ const MissionControlApp = () => {
 
           <TabPanel>
             <Box paddingBlockStart="space.200">
+              <DynamicTable
+                caption="Recent Jira create/update events audited automatically by Velageist Forge triggers"
+                head={GUARD_HEAD}
+                rows={guardRows}
+                rowsPerPage={10}
+                emptyView="No autonomous trigger events recorded yet. Create or edit any Jira ticket in this project to watch Velageist audit and label it in real time."
+              />
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
               <Stack space="space.250">
                 <Stack space="space.150">
-                  <Heading as="h3">Automated Jira & Ship Confidence Policy</Heading>
+                  <Heading as="h3">Autonomous Guard &amp; Ship Confidence Policy</Heading>
                   <Inline space="space.100" alignBlock="center">
                     <Toggle
                       id="policy-auto-start"
@@ -396,6 +463,34 @@ const MissionControlApp = () => {
                       }
                     />
                     <Text>Auto-discover matching Confluence specs via CQL</Text>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-auto-label"
+                      isChecked={Boolean(policy.autoLabelReadiness)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('autoLabelReadiness', e.target.checked)
+                      }
+                    />
+                    <Text>
+                      Autonomous Trigger: auto-apply &quot;velageist-ready&quot; /
+                      &quot;velageist-needs-context&quot; labels on issue create/update
+                    </Text>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-auto-coach"
+                      isChecked={Boolean(policy.autoCoachLowContext)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('autoCoachLowContext', e.target.checked)
+                      }
+                    />
+                    <Text>
+                      Autonomous Trigger: post one-time Context Coach comment on new tickets under
+                      50/100
+                    </Text>
                   </Inline>
                 </Stack>
 

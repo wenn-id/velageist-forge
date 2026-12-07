@@ -34,6 +34,12 @@ const READINESS_APPEARANCE = {
   'needs-context': 'removed',
 };
 
+const RISK_APPEARANCE = {
+  low: 'success',
+  medium: 'moved',
+  high: 'removed',
+};
+
 const CONFIDENCE_APPEARANCE = {
   verified: 'success',
   unverified: 'removed',
@@ -109,6 +115,26 @@ const App = () => {
     }
   };
 
+  const handleDecompose = async () => {
+    if (!data?.issue) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await invoke('decomposeFromPanel');
+      if (res?.ok && res.createdCount > 0) {
+        const keys = res.createdTasks.map((t) => t.key).join(', ');
+        setNotice(`Created ${res.createdCount} linked Jira tasks: ${keys}`);
+      } else {
+        setNotice('No child tasks were created. Check Jira project issue-type permissions.');
+      }
+      await loadData();
+    } catch (err) {
+      setError(err?.message || 'Failed to create linked tasks.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleQuickStage = async (stage, summary, testResults) => {
     setBusy(true);
     setNotice(null);
@@ -142,7 +168,7 @@ const App = () => {
   };
 
   if (loading) {
-    return <Text>Loading Velageist Context Engine...</Text>;
+    return <Text>Loading Velageist Context & Risk Engine...</Text>;
   }
 
   if (error) {
@@ -155,6 +181,7 @@ const App = () => {
 
   const issue = data?.issue;
   const readiness = issue?.readiness;
+  const risk = issue?.risk;
   const session = data?.activeSession;
   const confluenceDocs = issue?.confluenceDocs || [];
   const dispatchPayload = JSON.stringify(
@@ -164,6 +191,7 @@ const App = () => {
       branchSlug: issue?.suggestedBranchSlug,
       branchName: issue?.suggestedBranchName,
       readinessScore: readiness?.score,
+      riskLevel: risk?.riskLevel,
       confluenceSpecs: confluenceDocs.map((d) => ({ title: d.title, url: d.url })),
       description: issue?.description,
     },
@@ -174,7 +202,7 @@ const App = () => {
   return (
     <Stack space="space.200">
       <Inline spread="space-between" alignBlock="center">
-        <Heading as="h3">Velageist — Context & Ship Bridge</Heading>
+        <Heading as="h3">Velageist — Context, Risk &amp; Ship Bridge</Heading>
         <Button appearance="subtle" onClick={loadData} isDisabled={busy}>
           Refresh
         </Button>
@@ -188,9 +216,12 @@ const App = () => {
 
       <Tabs id="velageist-issue-tabs">
         <TabList>
-          <Tab>Context & Agent Session</Tab>
+          <Tab>Context &amp; Session</Tab>
+          <Tab>
+            Pre-Flight Risk ({risk ? String(risk.riskLevel).toUpperCase() : 'LOW'})
+          </Tab>
           <Tab>Confluence Specs ({confluenceDocs.length})</Tab>
-          <Tab>Dispatch Payload</Tab>
+          <Tab>Dispatch JSON</Tab>
         </TabList>
 
         <TabPanel>
@@ -333,7 +364,7 @@ const App = () => {
                   }
                   isDisabled={busy}
                 >
-                  Verify & Ship PR
+                  Verify &amp; Ship PR
                 </Button>
               ) : null}
               {session ? (
@@ -343,6 +374,67 @@ const App = () => {
               ) : null}
             </Inline>
           </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlockStart="space.150">
+            {risk ? (
+              <Stack space="space.200">
+                <Inline spread="space-between" alignBlock="center">
+                  <Inline space="space.100" alignBlock="center">
+                    <Text>
+                      <Strong>Blast-Radius Risk:</Strong>
+                    </Text>
+                    <Badge appearance={risk.riskLevel === 'high' ? 'removed' : 'default'}>
+                      {risk.riskScore}/100
+                    </Badge>
+                    <Lozenge appearance={RISK_APPEARANCE[risk.riskLevel] || 'default'}>
+                      {String(risk.riskLevel).toUpperCase()} RISK
+                    </Lozenge>
+                  </Inline>
+                  <Button appearance="primary" onClick={handleDecompose} isDisabled={busy}>
+                    Create Linked Tasks in Jira
+                  </Button>
+                </Inline>
+
+                <ProgressBar
+                  ariaLabel="Pre-flight risk score"
+                  value={Math.min(Math.max(risk.riskScore / 100, 0), 1)}
+                  appearance={risk.riskLevel === 'low' ? 'success' : 'default'}
+                />
+
+                <SectionMessage
+                  appearance={risk.riskLevel === 'high' ? 'warning' : 'information'}
+                  title={`Recommended Strategy: ${risk.strategyLabel}`}
+                >
+                  {risk.factors?.length > 0 ? (
+                    <Stack space="space.075">
+                      {risk.factors.map((f) => (
+                        <Text key={f.id}>
+                          <Strong>[+{f.weight}] {f.label}</Strong> — {f.mitigation}
+                        </Text>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <Text>No elevated blast-radius factors detected. Safe for direct agent dispatch.</Text>
+                  )}
+                </SectionMessage>
+
+                <Stack space="space.075">
+                  <Text>
+                    <Strong>Suggested Sub-Task Decomposition ({risk.suggestedSubtasks?.length || 0}):</Strong>
+                  </Text>
+                  {(risk.suggestedSubtasks || []).map((st, i) => (
+                    <Text key={`st-${i}`}>
+                      {i + 1}. <Strong>{st.summary}</Strong> — {st.description}
+                    </Text>
+                  ))}
+                </Stack>
+              </Stack>
+            ) : (
+              <Text>Risk analysis unavailable.</Text>
+            )}
+          </Box>
         </TabPanel>
 
         <TabPanel>

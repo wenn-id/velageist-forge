@@ -2,12 +2,17 @@ import crypto from 'node:crypto';
 import Resolver from '@forge/resolver';
 import { kvs } from '@forge/kvs';
 import { extractAdfText } from './adf';
+import { fetchConfluencePage } from './confluence-client';
 import {
+  attachRemoteLinkToJira,
+  createLinkedChildTasks,
   enrichJiraIssueSpec,
   fetchIssueDetails,
+  postContextCoachComment,
   postShipReportComment,
   searchJiraIssuesViaJql,
   transitionJiraIssue,
+  updateReadinessLabels,
 } from './jira-client';
 import {
   buildVelageistPrompt,
@@ -19,16 +24,23 @@ import {
   summarizeProjectReadiness,
   VALID_STAGES,
 } from './readiness';
+import { analyzeIssueRisk, extractJiraKeysFromText } from './risk-engine';
 
 const panelResolver = new Resolver();
 const missionResolver = new Resolver();
+const bylineResolver = new Resolver();
 
 const BRIDGE_TOKEN_SECRET_KEY = 'velageist-bridge-token';
 const ALL_SESSIONS_INDEX_KEY = 'velageist-sessions-index';
 const WORKFLOW_POLICY_KEY = 'velageist-workflow-policy';
+const TRIGGER_FEED_KEY = 'velageist-trigger-feed';
 
 function sessionKey(issueKey) {
   return `velageist-session:${String(issueKey).trim().toUpperCase()}`;
+}
+
+function coachedKey(issueKey) {
+  return `velageist-coached:${String(issueKey).trim().toUpperCase()}`;
 }
 
 async function getWorkflowPolicy() {
@@ -39,6 +51,13 @@ async function getWorkflowPolicy() {
 async function saveWorkflowPolicy(patch) {
   const next = { ...(await getWorkflowPolicy()), ...(patch || {}) };
   await kvs.set(WORKFLOW_POLICY_KEY, next);
+  return next;
+}
+
+async function recordTriggerEvent(entry) {
+  const feed = (await kvs.get(TRIGGER_FEED_KEY)) || [];
+  const next = [entry, ...feed].slice(0, 25);
+  await kvs.set(TRIGGER_FEED_KEY, next);
   return next;
 }
 
@@ -161,9 +180,11 @@ export async function searchProjectIssues(payload, options = {}) {
       suggestedBranchSlug: slug,
       suggestedBranchName: `chat/${slug}`,
     };
+    const readiness = computeReadiness(base);
+    const issueWithReadiness = { ...base, readiness };
     return {
-      ...base,
-      readiness: computeReadiness(base),
+      ...issueWithReadiness,
+      risk: analyzeIssueRisk(issueWithReadiness),
       activeSession: sessionByKey.get(raw.key) || null,
     };
   });
@@ -388,6 +409,106 @@ export async function auditProjectReadiness(payload, options = {}) {
   };
 }
 
+// --- 8. MCP / Rovo Tool: analyze-issue-risk ---
+export async function analyzeIssueRiskTool(payload, options = {}) {
+  const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
+  if (!issueKey) return { error: 'issueKey is required' };
+  const details = await fetchIssueDetails(issueKey, {
+    useAppAuth: Boolean(options.useAppAuth),
+    discoverConfluence: true,
+  });
+  return {
+    issueKey: details.issueKey,
+    summary: details.summary,
+    readinessScore: details.readiness.score,
+    risk: details.risk,
+  };
+}
+
+// --- 9. MCP / Rovo Tool: decompose-issue-tasks ---
+export async function decomposeIssueTasks(payload, options = {}) {
+  const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
+  if (!issueKey) return { error: 'issueKey is required' };
+  const details = await fetchIssueDetails(issueKey, {
+    useAppAuth: Boolean(options.useAppAuth),
+    discoverConfluence: false,
+  });
+
+  const tasks =
+    Array.isArray(payload?.subtasks) && payload.subtasks.length > 0
+      ? payload.subtasks
+      : details.risk?.suggestedSubtasks || [];
+
+  const created = await createLinkedChildTasks(details.issueKey, tasks, {
+    useAppAuth: Boolean(options.useAppAuth),
+  });
+
+  return {
+    ok: true,
+    parentIssueKey: details.issueKey,
+    createdCount: created.length,
+    createdTasks: created,
+  };
+}
+
+// --- Autonomous Serverless Trigger: avi:jira:created:issue & avi:jira:updated:issue ---
+export async function onJiraIssueEvent(event) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey) return;
+
+  try {
+    const policy = await getWorkflowPolicy();
+    const details = await fetchIssueDetails(issueKey, {
+      useAppAuth: true,
+      discoverConfluence: policy.discoverConfluenceSpecs,
+    });
+
+    const eventType = String(event?.eventType || 'updated').includes('created')
+      ? 'created'
+      : 'updated';
+
+    let labelResult = { updated: false, label: null };
+    if (policy.autoLabelReadiness) {
+      labelResult = await updateReadinessLabels(details.issueKey, details.readiness.score, {
+        useAppAuth: true,
+      });
+    }
+
+    let coached = false;
+    if (
+      policy.autoCoachLowContext &&
+      eventType === 'created' &&
+      details.readiness.score < 50 &&
+      details.readiness.missing.length > 0
+    ) {
+      const alreadyCoached = await kvs.get(coachedKey(details.issueKey));
+      if (!alreadyCoached) {
+        coached = await postContextCoachComment(
+          details.issueKey,
+          { score: details.readiness.score, missing: details.readiness.missing },
+          { useAppAuth: true }
+        );
+        if (coached) {
+          await kvs.set(coachedKey(details.issueKey), new Date().toISOString());
+        }
+      }
+    }
+
+    await recordTriggerEvent({
+      issueKey: details.issueKey,
+      projectKey: details.projectKey,
+      eventType,
+      readinessScore: details.readiness.score,
+      riskLevel: details.risk.riskLevel,
+      appliedLabel: labelResult.updated ? labelResult.label : null,
+      coached,
+      at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error(`Velageist trigger guard error on ${issueKey}:`, err);
+  }
+}
+
 // --- Issue Panel Resolver ---
 panelResolver.define('getPanelData', async ({ context }) => {
   const issueKey = context?.extension?.issue?.key;
@@ -410,6 +531,11 @@ panelResolver.define('dispatchFromPanel', async ({ payload, context }) => {
 panelResolver.define('enrichFromPanel', async ({ context }) => {
   const issueKey = context?.extension?.issue?.key;
   return enrichIssueSpec({ issueKey });
+});
+
+panelResolver.define('decomposeFromPanel', async ({ context }) => {
+  const issueKey = context?.extension?.issue?.key;
+  return decomposeIssueTasks({ issueKey });
 });
 
 panelResolver.define('updateStageFromPanel', async ({ payload, context }) => {
@@ -435,16 +561,20 @@ panelResolver.define('clearSession', async ({ context }) => {
 // --- Mission Control Project Page Resolver ---
 missionResolver.define('getMissionData', async ({ context }) => {
   const projectKey = context?.extension?.project?.key || '';
-  const [activity, issuesResult, bridgeToken, policy] = await Promise.all([
+  const [activity, issuesResult, bridgeToken, policy, allTriggerEvents] = await Promise.all([
     getTeamAgentActivity({ projectKey }),
     searchProjectIssues({ projectKey, maxResults: 30 }),
     getOrCreateBridgeToken(),
     getWorkflowPolicy(),
+    kvs.get(TRIGGER_FEED_KEY),
   ]);
 
   const issues = issuesResult.issues || [];
   const sessions = activity.sessions || [];
   const metrics = summarizeProjectReadiness(issues, sessions);
+  const triggerFeed = (allTriggerEvents || []).filter(
+    (e) => !projectKey || e.projectKey === projectKey
+  );
 
   return {
     projectKey,
@@ -452,6 +582,7 @@ missionResolver.define('getMissionData', async ({ context }) => {
     issues,
     metrics,
     policy,
+    triggerFeed,
     bridgeToken,
   };
 });
@@ -477,6 +608,61 @@ missionResolver.define('clearProjectSession', async ({ payload }) => {
     await removeFromSessionIndex(payload.issueKey);
   }
   return { ok: true };
+});
+
+// --- Confluence Content Byline Resolver (Bi-Directional Confluence -> Jira Bridge) ---
+bylineResolver.define('getBylineData', async ({ context }) => {
+  const contentId = context?.extension?.content?.id;
+  if (!contentId) {
+    return { error: 'No Confluence page context available.' };
+  }
+
+  const page = await fetchConfluencePage(contentId, { useAppAuth: false });
+  const keys = extractJiraKeysFromText(`${page.title}\n${page.plainText}`).slice(0, 8);
+
+  const linkedTickets = [];
+  for (const key of keys) {
+    try {
+      const [details, activeSession] = await Promise.all([
+        fetchIssueDetails(key, { useAppAuth: false, discoverConfluence: false }),
+        kvs.get(sessionKey(key)),
+      ]);
+      linkedTickets.push({
+        issueKey: details.issueKey,
+        summary: details.summary,
+        status: details.status,
+        readinessScore: details.readiness.score,
+        readinessLevel: details.readiness.level,
+        riskLevel: details.risk.riskLevel,
+        activeSession: activeSession || null,
+      });
+    } catch {
+      // Skip keys that don't exist or aren't accessible to the viewer.
+    }
+  }
+
+  return {
+    page: {
+      id: page.id,
+      title: page.title,
+      url: page.url,
+      excerpt: page.excerpt,
+    },
+    detectedKeys: keys,
+    linkedTickets,
+  };
+});
+
+bylineResolver.define('attachSpecToJira', async ({ payload }) => {
+  if (!payload?.issueKey || !payload?.url) {
+    return { ok: false, error: 'issueKey and url are required' };
+  }
+  const ok = await attachRemoteLinkToJira(
+    payload.issueKey,
+    { title: payload.title || 'Confluence Spec', url: payload.url },
+    { useAppAuth: false }
+  );
+  return { ok };
 });
 
 // --- Authenticated Web Trigger API for Velageist Desktop Client ---
@@ -529,10 +715,13 @@ export async function bridgeHandler(request) {
         return jsonResponse(200, {
           ok: true,
           service: 'Velageist Forge Bridge',
-          version: '3.0.0',
+          version: '4.0.0',
           capabilities: [
             'confluence-discovery',
+            'confluence-byline',
             'spec-enrichment',
+            'risk-decomposition',
+            'autonomous-jira-triggers',
             'auto-transitions',
             'ship-confidence-gate',
           ],
@@ -547,6 +736,12 @@ export async function bridgeHandler(request) {
 
       case 'enrichSpec':
         return jsonResponse(200, await enrichIssueSpec(body, { useAppAuth: true }));
+
+      case 'analyzeRisk':
+        return jsonResponse(200, await analyzeIssueRiskTool(body, { useAppAuth: true }));
+
+      case 'decomposeTasks':
+        return jsonResponse(200, await decomposeIssueTasks(body, { useAppAuth: true }));
 
       case 'registerSession':
         return jsonResponse(200, await registerAgentSession(body, { useAppAuth: true }));
@@ -573,3 +768,4 @@ export async function bridgeHandler(request) {
 
 export const panelHandler = panelResolver.getDefinitions();
 export const missionHandler = missionResolver.getDefinitions();
+export const bylineHandler = bylineResolver.getDefinitions();

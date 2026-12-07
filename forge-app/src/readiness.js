@@ -9,6 +9,8 @@ export const DEFAULT_WORKFLOW_POLICY = {
   autoTransitionOnPrReady: true,
   requireVerificationForShip: true,
   discoverConfluenceSpecs: true,
+  autoLabelReadiness: true,
+  autoCoachLowContext: false,
 };
 
 export function projectKeyFromIssue(issueKey) {

@@ -1,4 +1,4 @@
-# Velageist — Codegeist 2026 Submission Pack (v3.0)
+# Velageist — Codegeist 2026 Submission Pack (v4.0)
 
 > Ready-to-use Devpost submission copy, live production deployment details, and 4-minute demo video script.
 
@@ -6,7 +6,7 @@
 
 ## Live Deployment Snapshot
 
-- **Forge App Name:** `Velageist` (v3.0.0)
+- **Forge App Name:** `Velageist` (v4.0.0)
 - **Forge App ID:** `ari:cloud:ecosystem::app/1a672820-e143-4725-82a6-b66ebc07ad91`
 - **Installed Atlassian Site:** `https://velageist.atlassian.net` (`production` on **Jira + Confluence**)
 - **Production Forge Web Trigger URL:** `https://1a672820-e143-4725-82a6-b66ebc07ad91.hello.atlassian-dev.net/x1/rIwoeE0Lei1Z3_2c_22JCpM8tRM`
@@ -16,7 +16,7 @@
   - Desktop Client (MIT fork): `https://github.com/wenn-id/velageist-client` (`feat/velageist-codegeist`)
 - **Primary Category:** Apps for Software Teams
 - **Target Bonus Prizes:**
-  - **Best App with Atlassian MCP** (`rovo:mcp` exposing **7 typed tools** + open-source `skills/velageist-atlassian-bridge/SKILL.md`)
+  - **Best App with Atlassian MCP** (`rovo:mcp` exposing **9 typed tools** + open-source `skills/velageist-atlassian-bridge/SKILL.md`)
   - **Best Agents** (`rovo:agent` *Velageist Context Coordinator* + multi-agent desktop execution)
 
 ---
@@ -34,17 +34,15 @@ AI coding agents (Claude Code, Codex, Gemini CLI) can write code fast, but shipp
 **Velageist** closes the entire Jira ↔ Confluence ↔ Local Coding Agent loop: *"Build with context. Ship with confidence."*
 
 ### What It Does
-1. **Cross-Product Context Engine (Jira + Confluence):** Automatically pulls Jira fields, linked issues, remote links, and comments — plus searches **Confluence** via CQL (`search:confluence`) to attach matching architecture specs & RFCs. Scores every ticket across **6 engineering dimensions (0–100 Context Readiness Score)** with a visual `ProgressBar` and per-check checklist inside Jira.
-2. **One-Click Spec Enrichment (`enrich-issue-spec`):** On under-specified tickets, clicking **Enrich Engineering Spec** (from Jira Issue Panel, Mission Control, Rovo Agent, or Desktop Client) writes a structured ADF Acceptance Criteria & Verification Plan directly into Jira — lifting the Readiness Score live before coding starts.
-3. **7 Typed Atlassian MCP Tools (`rovo:mcp`) + `rovo:agent` + Open `SKILL.md`:** Exposes `get-issue-context-bundle`, `search-project-issues`, `enrich-issue-spec`, `register-agent-session`, `post-agent-progress`, `get-team-agent-activity`, and `audit-project-readiness` for both Rovo Studio and external coding agents.
-4. **Closed-Loop Jira Auto-Transitions & Ship Confidence Gate:**
-   - Starting a local worktree automatically transitions Jira to **In Progress**.
-   - Reporting `pr-ready` passes through Velageist's **Ship Confidence Verification Gate**: if test/typecheck output is missing or failing, Jira flags **`UNVERIFIED`**; when verification passes, Velageist posts a formatted ADF **Velageist Ship Report** comment and automatically transitions Jira to **In Review**.
-5. **Velageist Mission Control (`jira:projectPage`):** Built with Forge UI Kit 2 (`DynamicTable`, `ProgressBar`, `Tabs`, `Toggle`), giving engineering managers live KPIs (**Avg Context Readiness**, **Agent-Ready Tickets**, **Verified Ship Rate %**), live local agent sessions, backlog readiness audits, and persisted `@forge/kvs` workflow policies.
-6. **Velageist Desktop Client (Optional Local Companion):** Forked transparently from MIT-licensed `gnoviawan/troupe`, letting developers browse live Jira issues + matched Confluence specs, click **Start Working in Worktree** (`chat/kan-1-...`), run Claude/Codex/Gemini CLI, and sync verified Ship Reports straight back to Jira.
+1. **Bi-Directional Cross-Product Context Engine (Jira ↔ Confluence):** Automatically discovers matching **Confluence architecture specs & RFCs** via CQL inside Jira AND surfaces live Jira Context Readiness, Pre-Flight Risk, and active local coding-agent status directly on **Confluence pages** via a native `confluence:contentBylineItem` (*Velageist Jira Links*) with 1-click **Attach Spec Link to Jira (+15 Context)**.
+2. **Pre-Flight Blast-Radius Risk & 1-Click Task Decomposition (`analyze-issue-risk`, `decompose-issue-tasks`):** Flags security/auth, DB schema/migration, production infra, unresolved blockers, and low-context risks before coding starts — and splits complex tickets into real linked Jira child tasks in one click.
+3. **Autonomous Serverless Jira Event Triggers (`avi:jira:created:issue` & `avi:jira:updated:issue`):** Automatically audits every newly created or edited Jira ticket in the background, applies `velageist-ready` / `velageist-needs-context` labels, logs events to Mission Control's **Autonomous Guard Feed**, and optionally posts a deduplicated ADF **Context Coach** comment on under-specified tickets.
+4. **One-Click Spec Enrichment (`enrich-issue-spec`) + 9 Typed `rovo:mcp` Tools + `rovo:agent` + `SKILL.md`:** Exposes `get-issue-context-bundle`, `search-project-issues`, `enrich-issue-spec`, `analyze-issue-risk`, `decompose-issue-tasks`, `register-agent-session`, `post-agent-progress`, `get-team-agent-activity`, and `audit-project-readiness`.
+5. **Closed-Loop Jira Auto-Transitions & Ship Confidence Gate:** Moves Jira tickets to **In Progress** when an agent starts and to **In Review** when marked `pr-ready` with passing test output; flags **`UNVERIFIED`** if verification evidence is missing/failing and posts a formatted ADF **Velageist Ship Report** comment.
+6. **Velageist Mission Control (`jira:projectPage`) & Desktop Companion:** Forge UI Kit 2 dashboard (`DynamicTable`, `ProgressBar`, `Tabs`, `Toggle`) tracking **Avg Context Readiness**, **Verified Ship Rate %**, **Autonomous Guard Feed**, and 6 persisted `@forge/kvs` workflow policies — paired with `wenn-id/velageist-client` (transparent MIT fork of `gnoviawan/troupe`).
 
 ### How We Built It
-- **Atlassian Forge (`forge-app/`, 100% original):** Modular Node.js 24 backend (`src/adf.js`, `src/readiness.js`, `src/confluence-client.js`, `src/jira-client.js`, `src/index.js`) using `@forge/api`, `@forge/kvs` (with encrypted `kvs.setSecret` bridge tokens), `@forge/resolver`, and `@forge/react` UI Kit 2 (`ProgressBar`, `DynamicTable`, `Tabs`, `Toggle`, `Lozenge`, `Badge`). Verified with real-module Node unit tests (`npm test`: 8/8 pass) and zero-error `forge lint`.
+- **Atlassian Forge (`forge-app/`, 100% original):** Modular Node.js 24 backend (`src/adf.js`, `src/readiness.js`, `src/risk-engine.js`, `src/confluence-client.js`, `src/jira-client.js`, `src/index.js`) using `@forge/api`, `@forge/kvs` (encrypted `kvs.setSecret` bridge tokens + workflow policy + autonomous trigger feed), `@forge/resolver`, Jira event `trigger`s, `confluence:contentBylineItem`, and `@forge/react` UI Kit 2 (`ProgressBar`, `DynamicTable`, `Tabs`, `Toggle`, `Lozenge`, `Badge`). Verified with real-module Node unit tests (`npm test`: 12/12 pass) and zero-error `forge lint`.
 - **Open Agent Skill (`skills/velageist-atlassian-bridge/SKILL.md`):** Portable `SKILL.md` guiding external MCP/ACP agents through the context-audit → enrich → isolated-worktree → verify → ship workflow.
 - **Desktop Companion (`wenn-id/velageist-client`):** Transparent MIT fork of `gnoviawan/troupe` extended with `src/renderer/lib/velageist-jira/` (`7/7` unit tests, `0` TypeScript errors) and `JiraBridgeModal`.
 

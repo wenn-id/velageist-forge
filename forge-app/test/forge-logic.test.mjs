@@ -2,9 +2,11 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendSpecTemplateToAdf,
+  buildAdfContextCoachComment,
   buildAdfShipReportComment,
   extractAdfText,
 } from '../src/adf.js';
+import { analyzeIssueRisk, extractJiraKeysFromText } from '../src/risk-engine.js';
 import {
   buildVelageistPrompt,
   computeReadiness,
@@ -177,5 +179,53 @@ describe('Velageist Forge v3 — ADF Builders & Spec Enrichment', () => {
     });
     assert.match(prompt, /Matched Confluence Specs:/);
     assert.match(prompt, /Health API RFC/);
+  });
+
+  test('buildAdfContextCoachComment lists missing context gaps clearly', () => {
+    const doc = buildAdfContextCoachComment({
+      issueKey: 'KAN-5',
+      score: 25,
+      missing: ['Detailed description', 'Acceptance criteria'],
+    });
+    const text = extractAdfText(doc);
+    assert.match(text, /Velageist Autonomous Context Coach — 25\/100/);
+    assert.match(text, /Acceptance criteria/);
+  });
+});
+
+describe('Velageist Forge v4 — Pre-Flight Risk & Confluence Key Extraction', () => {
+  test('extractJiraKeysFromText finds unique Jira keys inside Confluence page text', () => {
+    const keys = extractJiraKeysFromText('Architecture RFC for KAN-1, KAN-12, and KAN-1 follow-up (PROJ-99)');
+    assert.deepEqual(keys, ['KAN-1', 'KAN-12', 'PROJ-99']);
+  });
+
+  test('analyzeIssueRisk flags high blast radius on auth + schema + open blocker + low readiness', () => {
+    const highRisk = analyzeIssueRisk({
+      issueKey: 'KAN-10',
+      summary: 'Migrate OAuth token table schema in production',
+      description: 'Alter database schema for auth session tokens.',
+      labels: ['security'],
+      linkedIssues: [{ relation: 'is blocked by', key: 'KAN-8', status: 'To Do' }],
+      readiness: { score: 40 },
+    });
+    assert.equal(highRisk.riskLevel, 'high');
+    assert.equal(highRisk.strategy, 'decompose-first');
+    assert.ok(highRisk.riskScore >= 55);
+    assert.equal(highRisk.suggestedSubtasks.length, 3);
+    assert.match(highRisk.suggestedSubtasks[2].summary, /Security \/ rollback safety/);
+  });
+
+  test('analyzeIssueRisk marks well-scoped, high-readiness task as low risk', () => {
+    const lowRisk = analyzeIssueRisk({
+      issueKey: 'KAN-11',
+      summary: 'Update footer copyright year label',
+      description: 'Change 2025 to 2026 in footer component. Acceptance criteria: snapshot passes.',
+      labels: ['ui'],
+      linkedIssues: [],
+      readiness: { score: 90 },
+    });
+    assert.equal(lowRisk.riskLevel, 'low');
+    assert.equal(lowRisk.strategy, 'single-worktree');
+    assert.equal(lowRisk.riskScore, 0);
   });
 });

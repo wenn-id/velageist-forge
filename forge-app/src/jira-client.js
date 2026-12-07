@@ -1,5 +1,10 @@
 import api, { route } from '@forge/api';
-import { appendSpecTemplateToAdf, buildAdfShipReportComment, extractAdfText } from './adf';
+import {
+  appendSpecTemplateToAdf,
+  buildAdfContextCoachComment,
+  buildAdfShipReportComment,
+  extractAdfText,
+} from './adf';
 import { discoverConfluenceDocs } from './confluence-client';
 import {
   computeReadiness,
@@ -7,6 +12,7 @@ import {
   selectTransitionTarget,
   slugifyBranch,
 } from './readiness';
+import { analyzeIssueRisk } from './risk-engine';
 
 function jiraClient(useAppAuth) {
   return useAppAuth ? api.asApp() : api.asUser();
@@ -92,9 +98,11 @@ export async function fetchIssueDetails(
     suggestedBranchName: `chat/${branchSlug}`,
   };
 
+  const readiness = computeReadiness(issue);
+  const issueWithReadiness = { ...issue, readiness };
   return {
-    ...issue,
-    readiness: computeReadiness(issue),
+    ...issueWithReadiness,
+    risk: analyzeIssueRisk(issueWithReadiness),
   };
 }
 
@@ -187,4 +195,123 @@ export async function enrichJiraIssueSpec(
   }
 
   return fetchIssueDetails(details.issueKey, { useAppAuth, discoverConfluence: true });
+}
+
+export async function updateReadinessLabels(issueKey, score, { useAppAuth = false } = {}) {
+  const details = await fetchIssueDetails(issueKey, { useAppAuth, discoverConfluence: false });
+  const existing = details.labels || [];
+  const stripped = existing.filter(
+    (l) => l !== 'velageist-ready' && l !== 'velageist-needs-context'
+  );
+  const targetLabel =
+    score >= 80 ? 'velageist-ready' : score < 50 ? 'velageist-needs-context' : null;
+  const nextLabels = targetLabel ? [...stripped, targetLabel] : stripped;
+
+  const unchanged =
+    nextLabels.length === existing.length && nextLabels.every((l) => existing.includes(l));
+  if (unchanged) {
+    return { updated: false, label: targetLabel };
+  }
+
+  const res = await jiraClient(useAppAuth).requestJira(route`/rest/api/3/issue/${details.issueKey}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { labels: nextLabels } }),
+  });
+
+  return { updated: res.ok, label: targetLabel };
+}
+
+export async function postContextCoachComment(issueKey, { score, missing }, { useAppAuth = false } = {}) {
+  const adf = buildAdfContextCoachComment({ issueKey, score, missing });
+  const res = await jiraClient(useAppAuth).requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: adf }),
+  });
+  return res.ok;
+}
+
+export async function attachRemoteLinkToJira(issueKey, { title, url }, { useAppAuth = false } = {}) {
+  const res = await jiraClient(useAppAuth).requestJira(
+    route`/rest/api/3/issue/${issueKey}/remotelink`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        globalId: `velageist-confluence:${url}`,
+        object: {
+          url,
+          title: `Confluence Spec: ${title}`,
+        },
+      }),
+    }
+  );
+  return res.ok;
+}
+
+export async function createLinkedChildTasks(
+  parentIssueKey,
+  subtasks,
+  { useAppAuth = false } = {}
+) {
+  const projectKey = projectKeyFromIssue(parentIssueKey);
+  const client = jiraClient(useAppAuth);
+  const created = [];
+
+  for (const item of (subtasks || []).slice(0, 5)) {
+    const body = {
+      fields: {
+        project: { key: projectKey },
+        summary: String(item.summary || 'Velageist follow-up task').slice(0, 200),
+        issuetype: { name: 'Task' },
+        labels: ['velageist-decomposed'],
+        description: {
+          type: 'doc',
+          version: 1,
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: String(item.description || '') }],
+            },
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: `Acceptance criteria: Complete cleanly in an isolated worktree and verify tests pass for parent issue ${parentIssueKey}.`,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    const res = await client.requestJira(route`/rest/api/3/issue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      created.push({ key: data.key, summary: body.fields.summary });
+
+      // Link the newly created task back to the parent issue cleanly
+      await client
+        .requestJira(route`/rest/api/3/issueLink`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: { name: 'Relates' },
+            inwardIssue: { key: data.key },
+            outwardIssue: { key: parentIssueKey },
+          }),
+        })
+        .catch(() => null);
+    }
+  }
+
+  return created;
 }

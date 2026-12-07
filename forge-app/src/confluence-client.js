@@ -73,3 +73,40 @@ export async function discoverConfluenceDocs(issueKey, summary, { useAppAuth = f
     return { status: 'not-installed', docs: [] };
   }
 }
+
+/**
+ * Reads a Confluence page via v2 REST API (using read:page:confluence) for the
+ * Confluence Content Byline reverse bridge.
+ */
+export async function fetchConfluencePage(pageId, { useAppAuth = false } = {}) {
+  if (!pageId) return null;
+  const client = useAppAuth ? api.asApp() : api.asUser();
+  const res = await client.requestConfluence(
+    route`/wiki/api/v2/pages/${pageId}?body-format=storage`,
+    {
+      headers: { Accept: 'application/json' },
+    }
+  );
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Failed to fetch Confluence page ${pageId} (${res.status}): ${body}`);
+  }
+
+  const page = await res.json();
+  const bodyStorage = page.body?.storage?.value || '';
+  const plainText = stripHtmlTags(bodyStorage);
+  const webui = page._links?.webui || '';
+  const base = page._links?.base || '';
+  const url = webui.startsWith('http') ? webui : `${base}${webui}`;
+
+  return {
+    id: String(page.id),
+    title: page.title || 'Confluence Page',
+    status: page.status || 'current',
+    spaceId: page.spaceId || '',
+    url,
+    excerpt: plainText.slice(0, 320),
+    plainText,
+  };
+}
