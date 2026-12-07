@@ -47,12 +47,51 @@ const CONFIDENCE_APPEARANCE = {
   'in-progress': 'inprogress',
 };
 
+const GRAPH_STATUS_APPEARANCE = {
+  connected: 'success',
+  partial: 'moved',
+  'consent-needed': 'removed',
+  unavailable: 'default',
+};
+
+const GRAPH_STATUS_LABEL = {
+  connected: 'CONNECTED',
+  partial: 'PARTIAL',
+  'consent-needed': 'CONSENT NEEDED',
+  unavailable: 'UNAVAILABLE',
+};
+
+const ARTIFACT_KIND_LABEL = {
+  'pull-request': 'PR',
+  branch: 'BRANCH',
+  commit: 'COMMIT',
+  build: 'BUILD',
+  deployment: 'DEPLOY',
+  repository: 'REPO',
+};
+
 const App = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [graph, setGraph] = useState(null);
+  const [graphLoading, setGraphLoading] = useState(true);
+  const [graphError, setGraphError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
+
+  const loadGraph = async () => {
+    setGraphLoading(true);
+    setGraphError(null);
+    try {
+      const res = await invoke('getGraphContext');
+      setGraph(res);
+    } catch (err) {
+      setGraphError(err?.message || 'Failed to query Atlassian Teamwork Graph.');
+    } finally {
+      setGraphLoading(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -73,6 +112,7 @@ const App = () => {
 
   useEffect(() => {
     loadData();
+    loadGraph();
   }, []);
 
   const handleDispatch = async () => {
@@ -203,7 +243,14 @@ const App = () => {
     <Stack space="space.200">
       <Inline spread="space-between" alignBlock="center">
         <Heading as="h3">Velageist — Context, Risk &amp; Ship Bridge</Heading>
-        <Button appearance="subtle" onClick={loadData} isDisabled={busy}>
+        <Button
+          appearance="subtle"
+          onClick={() => {
+            loadData();
+            loadGraph();
+          }}
+          isDisabled={busy}
+        >
           Refresh
         </Button>
       </Inline>
@@ -221,6 +268,9 @@ const App = () => {
             Pre-Flight Risk ({risk ? String(risk.riskLevel).toUpperCase() : 'LOW'})
           </Tab>
           <Tab>Confluence Specs ({confluenceDocs.length})</Tab>
+          <Tab>
+            Teamwork Graph ({graph?.counts?.totalConnectedNodes ?? (graphLoading ? '…' : 0)})
+          </Tab>
           <Tab>Dispatch JSON</Tab>
         </TabList>
 
@@ -468,6 +518,176 @@ const App = () => {
                   </SectionMessage>
                 ))
               )}
+            </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlockStart="space.150">
+            <Stack space="space.150">
+              <Inline spread="space-between" alignBlock="center">
+                <Inline space="space.100" alignBlock="center">
+                  <Text>
+                    <Strong>Teamwork Graph:</Strong>
+                  </Text>
+                  <Lozenge appearance={GRAPH_STATUS_APPEARANCE[graph?.status] || 'default'}>
+                    {graphLoading && !graph
+                      ? 'LOADING'
+                      : GRAPH_STATUS_LABEL[graph?.status] || 'UNAVAILABLE'}
+                  </Lozenge>
+                  <Badge appearance="primary">
+                    {graph?.counts?.totalConnectedNodes ?? 0} nodes
+                  </Badge>
+                </Inline>
+                <Button appearance="subtle" onClick={loadGraph} isDisabled={graphLoading}>
+                  {graphLoading ? 'Refreshing...' : 'Refresh Graph'}
+                </Button>
+              </Inline>
+
+              {graphLoading && !graph ? (
+                <Text>Querying Atlassian Teamwork Graph via requestTeamworkGraph()...</Text>
+              ) : graphError ? (
+                <SectionMessage appearance="error" title="Teamwork Graph request failed">
+                  <Text>{graphError}</Text>
+                </SectionMessage>
+              ) : graph ? (
+                <Stack space="space.150">
+                  {graph.status === 'consent-needed' ? (
+                    <SectionMessage
+                      appearance="warning"
+                      title="Teamwork Graph permissions need approval"
+                    >
+                      <Text>
+                        Review and grant <Strong>read:graph:*</Strong> scopes in Atlassian
+                        Administration → Apps → Connected apps → Velageist → Permissions, then click
+                        Refresh Graph.
+                      </Text>
+                    </SectionMessage>
+                  ) : graph.status === 'unavailable' ? (
+                    <SectionMessage appearance="warning" title="Teamwork Graph unavailable">
+                      <Text>
+                        Could not reach Atlassian Teamwork Graph in this user session. Verify site
+                        scopes and retry.
+                      </Text>
+                    </SectionMessage>
+                  ) : null}
+
+                  <SectionMessage
+                    appearance="information"
+                    title={`Atlassian Goals (${graph.goals?.length || 0})`}
+                  >
+                    {graph.goals?.length > 0 ? (
+                      <Stack space="space.075">
+                        {graph.goals.map((g) => (
+                          <Inline key={g.id} space="space.100" alignBlock="center">
+                            {g.key ? <Lozenge appearance="new">{g.key}</Lozenge> : null}
+                            <Text>{g.name}</Text>
+                            {g.url ? <Link href={g.url}>Open</Link> : null}
+                          </Inline>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text>No Atlassian Goals linked to this Jira work item yet.</Text>
+                    )}
+                  </SectionMessage>
+
+                  <SectionMessage
+                    appearance="information"
+                    title={`Issue Hierarchy (${graph.hierarchy?.length || 0})`}
+                  >
+                    {graph.hierarchy?.length > 0 ? (
+                      <Stack space="space.075">
+                        {graph.hierarchy.map((w) => (
+                          <Inline key={w.id} space="space.100" alignBlock="center">
+                            <Lozenge appearance="default">{w.key}</Lozenge>
+                            <Lozenge appearance="inprogress">{w.status}</Lozenge>
+                            <Text>{w.summary}</Text>
+                            {w.url ? <Link href={w.url}>Open</Link> : null}
+                          </Inline>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text>No parent epics or child work items found in Teamwork Graph.</Text>
+                    )}
+                  </SectionMessage>
+
+                  <SectionMessage
+                    appearance="information"
+                    title={`External Dev Artifacts (${graph.devArtifacts?.length || 0})`}
+                  >
+                    {graph.devArtifacts?.length > 0 ? (
+                      <Stack space="space.075">
+                        {graph.devArtifacts.map((a) => (
+                          <Inline key={a.id} space="space.100" alignBlock="center">
+                            <Lozenge appearance="moved">
+                              {ARTIFACT_KIND_LABEL[a.kind] || String(a.kind).toUpperCase()}
+                            </Lozenge>
+                            <Lozenge appearance="default">{a.status}</Lozenge>
+                            <Text>{a.title}</Text>
+                            {a.url ? <Link href={a.url}>Open</Link> : null}
+                          </Inline>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text>
+                        No linked PRs, branches, commits, builds, or deployments returned yet.
+                      </Text>
+                    )}
+                  </SectionMessage>
+
+                  <SectionMessage
+                    appearance="information"
+                    title={`Your Teams (${graph.teams?.length || 0})`}
+                  >
+                    {graph.teams?.length > 0 ? (
+                      <Stack space="space.075">
+                        {graph.teams.map((t) => (
+                          <Inline key={t.id} space="space.100" alignBlock="center">
+                            <Text>
+                              <Strong>{t.displayName}</Strong>
+                              {t.description ? ` — ${t.description}` : ''}
+                            </Text>
+                            {t.url ? <Link href={t.url}>Profile</Link> : null}
+                          </Inline>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text>No Atlassian Teams linked to your user account.</Text>
+                    )}
+                  </SectionMessage>
+
+                  <SectionMessage
+                    appearance="information"
+                    title={`Your Assigned Work (${graph.assignedWork?.length || 0})`}
+                  >
+                    {graph.assignedWork?.length > 0 ? (
+                      <Stack space="space.075">
+                        {graph.assignedWork.slice(0, 6).map((w) => (
+                          <Inline key={w.id} space="space.100" alignBlock="center">
+                            <Lozenge appearance="default">{w.key}</Lozenge>
+                            <Lozenge appearance="inprogress">{w.status}</Lozenge>
+                            <Text>{w.summary}</Text>
+                            {w.url ? <Link href={w.url}>Open</Link> : null}
+                          </Inline>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text>No assigned Jira work items returned by Teamwork Graph.</Text>
+                    )}
+                  </SectionMessage>
+
+                  {graph.errors?.length > 0 ? (
+                    <Stack space="space.050">
+                      <Text>
+                        <Strong>Graph Query Notes:</Strong>
+                      </Text>
+                      {graph.errors.slice(0, 3).map((msg, idx) => (
+                        <Text key={`twg-err-${idx}`}>• {msg}</Text>
+                      ))}
+                    </Stack>
+                  ) : null}
+                </Stack>
+              ) : null}
             </Stack>
           </Box>
         </TabPanel>

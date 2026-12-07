@@ -51,6 +51,7 @@ modules:
         - post-agent-progress
         - get-team-agent-activity
         - audit-project-readiness
+        - get-teamwork-graph-context
 
   rovo:agent:
     - key: velageist-coordinator
@@ -69,8 +70,12 @@ modules:
            recommend decompose-issue-tasks to split into smaller Jira tasks.
         3. Call audit-project-readiness or get-team-agent-activity for sprint-wide
            readiness and Verified Ship Rate visibility.
+        4. Call get-teamwork-graph-context to pull Atlassian Teamwork Graph links
+           including Goals, issue hierarchy, external PRs/branches/builds/deployments,
+           teams, assigned work, and recent Confluence pages.
       conversationStarters:
         - Prepare this Jira issue and analyze pre-flight risk
+        - Explore Teamwork Graph goals, linked dev artifacts, and team context
         - Enrich this ticket with acceptance criteria and a verification plan
         - Split this high-risk issue into linked Jira tasks
         - Audit project context readiness and active coding agents
@@ -84,6 +89,7 @@ modules:
         - post-agent-progress
         - get-team-agent-activity
         - audit-project-readiness
+        - get-teamwork-graph-context
 
   action:
     - key: get-issue-context-bundle
@@ -277,6 +283,25 @@ modules:
           required: false
           description: Jira project key to audit, e.g. KAN
 
+    - key: get-teamwork-graph-context
+      name: Get Atlassian Teamwork Graph context
+      function: mcp-teamwork-graph
+      actionVerb: GET
+      description: >
+        Queries Atlassian Teamwork Graph for linked Goals, issue hierarchy,
+        external dev artifacts, teams, assigned work, and Confluence pages.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: false
+          description: Optional Jira issue key for goals, hierarchy, and dev artifacts
+        accountId:
+          title: Atlassian Account ID
+          type: string
+          required: false
+          description: Optional user account ID override (defaults to current viewer)
+
   function:
     - key: panel-resolver
       handler: index.panelHandler
@@ -306,6 +331,8 @@ modules:
       handler: index.getTeamAgentActivity
     - key: mcp-audit-readiness
       handler: index.auditProjectReadiness
+    - key: mcp-teamwork-graph
+      handler: index.getTeamworkGraphContext
 
 resources:
   - key: issue-panel
@@ -322,6 +349,18 @@ permissions:
     - read:page:confluence
     - search:confluence
     - storage:app
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:goal:atlassian
+    - read:graph:pull-request:external
+    - read:graph:branch:external
+    - read:graph:commit:external
+    - read:graph:build:external
+    - read:graph:deployment:external
+    - read:graph:repository:external
 
 app:
   id: ari:cloud:ecosystem::app/1a672820-e143-4725-82a6-b66ebc07ad91

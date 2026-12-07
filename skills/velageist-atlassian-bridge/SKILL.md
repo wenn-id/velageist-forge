@@ -8,9 +8,9 @@ description: >
   Gate via the Velageist Forge rovo:mcp server.
 ---
 
-# Velageist Atlassian Context, Risk & Ship Bridge Skill (v4)
+# Velageist Atlassian Context, Risk & Ship Bridge Skill (v5)
 
-Use this skill whenever a developer dispatches a Jira issue to a local coding agent or asks you to audit, enrich, risk-check, decompose, implement, or verify work tracked in Atlassian Jira & Confluence.
+Use this skill whenever a developer dispatches a Jira issue to a local coding agent or asks you to audit, enrich, risk-check, decompose, inspect Teamwork Graph relationships, implement, or verify work tracked in Atlassian Jira & Confluence.
 
 ## Available Atlassian MCP Tools (`rovo:mcp`)
 
@@ -32,10 +32,12 @@ Use this skill whenever a developer dispatches a Jira issue to a local coding ag
    - Lists active and recent Velageist agent sessions, branches, verification status, and PR links across the project.
 9. **`audit-project-readiness`** (`projectKey?: string`)
    - Audits average Context Readiness Score, agent-ready vs under-specified tickets, and **Verified Ship Rate (%)** across the project.
+10. **`get-teamwork-graph-context`** (`issueKey?: string`, `accountId?: string`)
+    - Queries **Atlassian Teamwork Graph** (`api.asUser().requestTeamworkGraph()`) for connected **Atlassian Goals**, **issue hierarchy**, **external dev artifacts** (PRs, branches, commits, builds, deployments, repos), **user teams**, **assigned Jira work**, and **recent Confluence pages**. Requires user context (`rovo:mcp` / `rovo:agent` / UI panels) and granted `read:graph:*` scopes.
 
 ## Standard Agent Execution Protocol
 
-1. **Pull context & check risk first**: Call `get-issue-context-bundle` (`issueKey`). Inspect `readiness.missing`, `confluenceDocs`, and `risk.riskLevel`.
+1. **Pull context & check risk first**: Call `get-issue-context-bundle` (`issueKey`), and optionally `get-teamwork-graph-context` (`issueKey`) to inspect linked Goals, parent/child hierarchy, external PRs/builds/deployments, and team ownership. Inspect `readiness.missing`, `confluenceDocs`, and `risk.riskLevel`.
 2. **Close gaps or decompose before coding**:
    - If `readiness.score < 80`, propose concrete acceptance criteria and call `enrich-issue-spec`.
    - If `risk.riskLevel === "high"`, recommend `decompose-issue-tasks` so changes stay small and safe.

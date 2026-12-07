@@ -43,6 +43,29 @@ const CONFIDENCE_APPEARANCE = {
   'in-progress': 'inprogress',
 };
 
+const GRAPH_STATUS_APPEARANCE = {
+  connected: 'success',
+  partial: 'moved',
+  'consent-needed': 'removed',
+  unavailable: 'default',
+};
+
+const GRAPH_STATUS_LABEL = {
+  connected: 'CONNECTED',
+  partial: 'PARTIAL',
+  'consent-needed': 'CONSENT NEEDED',
+  unavailable: 'UNAVAILABLE',
+};
+
+const ASSIGNED_WORK_HEAD = {
+  cells: [
+    { key: 'key', content: 'Issue', isSortable: true },
+    { key: 'summary', content: 'Summary' },
+    { key: 'status', content: 'Status', isSortable: true },
+    { key: 'link', content: 'Link' },
+  ],
+};
+
 const SESSIONS_HEAD = {
   cells: [
     { key: 'issue', content: 'Issue', isSortable: true },
@@ -78,10 +101,26 @@ const GUARD_HEAD = {
 const MissionControlApp = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [teamGraph, setTeamGraph] = useState(null);
+  const [graphLoading, setGraphLoading] = useState(true);
+  const [graphError, setGraphError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
+
+  const loadTeamGraph = async () => {
+    setGraphLoading(true);
+    setGraphError(null);
+    try {
+      const res = await invoke('getTeamGraph');
+      setTeamGraph(res);
+    } catch (err) {
+      setGraphError(err?.message || 'Failed to query Atlassian Teamwork Graph.');
+    } finally {
+      setGraphLoading(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -98,6 +137,7 @@ const MissionControlApp = () => {
 
   useEffect(() => {
     loadData();
+    loadTeamGraph();
   }, []);
 
   const handleTogglePolicy = async (key, checked) => {
@@ -309,6 +349,19 @@ const MissionControlApp = () => {
     ],
   }));
 
+  const assignedWorkRows = (teamGraph?.assignedWork || []).map((w) => ({
+    key: w.id || w.key,
+    cells: [
+      { key: 'key', content: <Lozenge appearance="default">{w.key}</Lozenge> },
+      { key: 'summary', content: <Text>{w.summary}</Text> },
+      { key: 'status', content: <Lozenge appearance="inprogress">{w.status}</Lozenge> },
+      {
+        key: 'link',
+        content: w.url ? <Link href={w.url}>Open in Jira</Link> : <Text>—</Text>,
+      },
+    ],
+  }));
+
   return (
     <Box padding="space.100">
       <Stack space="space.300">
@@ -320,7 +373,14 @@ const MissionControlApp = () => {
               and Local Multi-Agent Ship Verification.
             </Text>
           </Stack>
-          <Button appearance="primary" onClick={loadData} isDisabled={busy}>
+          <Button
+            appearance="primary"
+            onClick={() => {
+              loadData();
+              loadTeamGraph();
+            }}
+            isDisabled={busy}
+          >
             Refresh Mission Control
           </Button>
         </Inline>
@@ -376,6 +436,9 @@ const MissionControlApp = () => {
             <Tab>Live Agent Sessions ({sessions.length})</Tab>
             <Tab>Backlog &amp; Risk Audit ({issues.length})</Tab>
             <Tab>Autonomous Guard Feed ({triggerFeed.length})</Tab>
+            <Tab>
+              Teamwork Graph ({teamGraph?.counts?.totalConnectedNodes ?? (graphLoading ? '…' : 0)})
+            </Tab>
             <Tab>Policy &amp; Desktop Pairing</Tab>
           </TabList>
 
@@ -412,6 +475,119 @@ const MissionControlApp = () => {
                 rowsPerPage={10}
                 emptyView="No autonomous trigger events recorded yet. Create or edit any Jira ticket in this project to watch Velageist audit and label it in real time."
               />
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.200">
+                <Inline spread="space-between" alignBlock="center">
+                  <Inline space="space.100" alignBlock="center">
+                    <Heading as="h3">Atlassian Teamwork Graph Context</Heading>
+                    <Lozenge appearance={GRAPH_STATUS_APPEARANCE[teamGraph?.status] || 'default'}>
+                      {graphLoading && !teamGraph
+                        ? 'LOADING'
+                        : GRAPH_STATUS_LABEL[teamGraph?.status] || 'UNAVAILABLE'}
+                    </Lozenge>
+                    <Badge appearance="primary">
+                      {teamGraph?.counts?.totalConnectedNodes ?? 0} connected nodes
+                    </Badge>
+                  </Inline>
+                  <Button appearance="subtle" onClick={loadTeamGraph} isDisabled={graphLoading}>
+                    {graphLoading ? 'Refreshing...' : 'Refresh Graph'}
+                  </Button>
+                </Inline>
+
+                {graphLoading && !teamGraph ? (
+                  <Text>Querying Atlassian Teamwork Graph via requestTeamworkGraph()...</Text>
+                ) : graphError ? (
+                  <SectionMessage appearance="error" title="Teamwork Graph error">
+                    <Text>{graphError}</Text>
+                  </SectionMessage>
+                ) : teamGraph ? (
+                  <Stack space="space.200">
+                    {teamGraph.status === 'consent-needed' ? (
+                      <SectionMessage
+                        appearance="warning"
+                        title="Teamwork Graph permissions require admin/user approval"
+                      >
+                        <Text>
+                          Grant <Strong>read:graph:*</Strong> permissions under Atlassian
+                          Administration → Apps → Connected apps → Velageist → Permissions, then
+                          click Refresh Graph.
+                        </Text>
+                      </SectionMessage>
+                    ) : null}
+
+                    <Text>
+                      <Strong>Graph Diagnostic:</Strong> echo={teamGraph.echoOk ? 'ok' : 'failed'}
+                      {teamGraph.userAri ? ` · viewer=${teamGraph.userAri}` : ''}
+                    </Text>
+
+                    <SectionMessage
+                      appearance="information"
+                      title={`Your Atlassian Teams (${teamGraph.teams?.length || 0})`}
+                    >
+                      {teamGraph.teams?.length > 0 ? (
+                        <Stack space="space.075">
+                          {teamGraph.teams.map((t) => (
+                            <Inline key={t.id} space="space.100" alignBlock="center">
+                              <Text>
+                                <Strong>{t.displayName}</Strong>
+                                {t.description ? ` — ${t.description}` : ''}
+                              </Text>
+                              {t.url ? <Link href={t.url}>Open Team</Link> : null}
+                            </Inline>
+                          ))}
+                        </Stack>
+                      ) : (
+                        <Text>No Atlassian Teams returned for your account yet.</Text>
+                      )}
+                    </SectionMessage>
+
+                    <DynamicTable
+                      caption="Assigned Jira work items across your site (Teamwork Graph)"
+                      head={ASSIGNED_WORK_HEAD}
+                      rows={assignedWorkRows}
+                      rowsPerPage={8}
+                      emptyView="No assigned Jira work items returned from Teamwork Graph."
+                    />
+
+                    <SectionMessage
+                      appearance="information"
+                      title={`Recent Confluence Pages (${teamGraph.userPages?.length || 0})`}
+                    >
+                      {teamGraph.userPages?.length > 0 ? (
+                        <Stack space="space.075">
+                          {teamGraph.userPages.map((p) => (
+                            <Inline key={p.id} space="space.100" alignBlock="center">
+                              <Lozenge appearance="default">
+                                {String(p.status || 'CURRENT').toUpperCase()}
+                              </Lozenge>
+                              <Text>{p.title}</Text>
+                              {p.url ? <Link href={p.url}>Open Page</Link> : null}
+                            </Inline>
+                          ))}
+                        </Stack>
+                      ) : (
+                        <Text>
+                          No recent Confluence pages returned from Teamwork Graph for this user.
+                        </Text>
+                      )}
+                    </SectionMessage>
+
+                    {teamGraph.errors?.length > 0 ? (
+                      <SectionMessage appearance="warning" title="Teamwork Graph Diagnostic Notes">
+                        <Stack space="space.050">
+                          {teamGraph.errors.slice(0, 5).map((msg, idx) => (
+                            <Text key={`mc-twg-err-${idx}`}>• {msg}</Text>
+                          ))}
+                        </Stack>
+                      </SectionMessage>
+                    ) : null}
+                  </Stack>
+                ) : null}
+              </Stack>
             </Box>
           </TabPanel>
 

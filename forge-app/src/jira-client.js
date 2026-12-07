@@ -78,6 +78,7 @@ export async function fetchIssueDetails(
   const branchSlug = slugifyBranch(data.key, fields.summary);
 
   const issue = {
+    issueId: String(data.id || ''),
     issueKey: data.key,
     projectKey: projectKeyFromIssue(data.key),
     issueType: fields.issuetype?.name || 'Task',
@@ -87,6 +88,7 @@ export async function fetchIssueDetails(
     status: fields.status?.name || 'Unknown',
     priority: fields.priority?.name || 'Medium',
     assignee: fields.assignee?.displayName || 'Unassigned',
+    assigneeAccountId: fields.assignee?.accountId || null,
     labels: fields.labels || [],
     updated: fields.updated || null,
     linkedIssues,

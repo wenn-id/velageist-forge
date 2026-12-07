@@ -25,6 +25,7 @@ import {
   VALID_STAGES,
 } from './readiness';
 import { analyzeIssueRisk, extractJiraKeysFromText } from './risk-engine';
+import { fetchConfluenceLinkedGraph, fetchTeamworkGraphContext } from './teamwork-graph';
 
 const panelResolver = new Resolver();
 const missionResolver = new Resolver();
@@ -451,6 +452,43 @@ export async function decomposeIssueTasks(payload, options = {}) {
   };
 }
 
+// --- 10. MCP / Rovo Tool: get-teamwork-graph-context ---
+export async function getTeamworkGraphContext(payload = {}, context = {}) {
+  const cloudId = context?.cloudId || payload?.context?.cloudId || '';
+  const explicitKey = payload?.issueKey ? String(payload.issueKey).trim().toUpperCase() : '';
+  const contextKey = payload?.context?.jira?.issueKey
+    ? String(payload.context.jira.issueKey).trim().toUpperCase()
+    : '';
+  const issueKey = explicitKey || contextKey;
+
+  let issueId =
+    payload?.issueId ||
+    (!explicitKey || explicitKey === contextKey ? payload?.context?.jira?.issueId : '') ||
+    '';
+  let accountId = payload?.accountId || context?.accountId || payload?.context?.accountId || '';
+
+  if (issueKey && (!issueId || !accountId)) {
+    try {
+      const details = await fetchIssueDetails(issueKey, {
+        useAppAuth: false,
+        discoverConfluence: false,
+      });
+      if (!issueId && details.issueId) issueId = details.issueId;
+      if (!accountId && details.assigneeAccountId) accountId = details.assigneeAccountId;
+    } catch {
+      // Proceed with whatever ARI inputs are already available.
+    }
+  }
+
+  const graph = await fetchTeamworkGraphContext({ cloudId, issueId, accountId });
+  return {
+    issueKey: issueKey || null,
+    issueId: issueId || null,
+    accountId: accountId || null,
+    ...graph,
+  };
+}
+
 // --- Autonomous Serverless Trigger: avi:jira:created:issue & avi:jira:updated:issue ---
 export async function onJiraIssueEvent(event) {
   const issueKey = event?.issue?.key;
@@ -516,6 +554,29 @@ panelResolver.define('getPanelData', async ({ context }) => {
     return { error: 'No Jira issue context found.' };
   }
   return getIssueContextBundle({ issueKey });
+});
+
+panelResolver.define('getGraphContext', async ({ context }) => {
+  const issueKey = context?.extension?.issue?.key || '';
+  const cloudId = context?.cloudId || '';
+  let issueId = context?.extension?.issue?.id ? String(context.extension.issue.id) : '';
+  let accountId = context?.accountId || '';
+
+  if (issueKey && !issueId) {
+    try {
+      const details = await fetchIssueDetails(issueKey, {
+        useAppAuth: false,
+        discoverConfluence: false,
+      });
+      if (details.issueId) issueId = details.issueId;
+      if (!accountId && details.assigneeAccountId) accountId = details.assigneeAccountId;
+    } catch {
+      // Fallback to user-level Teamwork Graph data if issue id lookup fails.
+    }
+  }
+
+  const graph = await fetchTeamworkGraphContext({ cloudId, issueId, accountId });
+  return { issueKey: issueKey || null, ...graph };
 });
 
 panelResolver.define('dispatchFromPanel', async ({ payload, context }) => {
@@ -587,6 +648,13 @@ missionResolver.define('getMissionData', async ({ context }) => {
   };
 });
 
+missionResolver.define('getTeamGraph', async ({ context }) => {
+  return fetchTeamworkGraphContext({
+    cloudId: context?.cloudId || '',
+    accountId: context?.accountId || '',
+  });
+});
+
 missionResolver.define('updatePolicy', async ({ payload }) => {
   const policy = await saveWorkflowPolicy(payload);
   return { ok: true, policy };
@@ -617,7 +685,18 @@ bylineResolver.define('getBylineData', async ({ context }) => {
     return { error: 'No Confluence page context available.' };
   }
 
-  const page = await fetchConfluencePage(contentId, { useAppAuth: false });
+  const [page, graphLinkedPages] = await Promise.all([
+    fetchConfluencePage(contentId, { useAppAuth: false }),
+    fetchConfluenceLinkedGraph({
+      cloudId: context?.cloudId || '',
+      pageId: contentId,
+    }).catch((err) => ({
+      status: 'unavailable',
+      pageAri: null,
+      linkedPages: [],
+      error: err?.message || 'Teamwork Graph query failed',
+    })),
+  ]);
   const keys = extractJiraKeysFromText(`${page.title}\n${page.plainText}`).slice(0, 8);
 
   const linkedTickets = [];
@@ -650,6 +729,7 @@ bylineResolver.define('getBylineData', async ({ context }) => {
     },
     detectedKeys: keys,
     linkedTickets,
+    graphLinkedPages,
   };
 });
 
@@ -715,10 +795,11 @@ export async function bridgeHandler(request) {
         return jsonResponse(200, {
           ok: true,
           service: 'Velageist Forge Bridge',
-          version: '4.0.0',
+          version: '5.0.0',
           capabilities: [
             'confluence-discovery',
             'confluence-byline',
+            'teamwork-graph',
             'spec-enrichment',
             'risk-decomposition',
             'autonomous-jira-triggers',

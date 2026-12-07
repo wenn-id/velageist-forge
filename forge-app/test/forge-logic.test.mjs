@@ -8,6 +8,15 @@ import {
 } from '../src/adf.js';
 import { analyzeIssueRisk, extractJiraKeysFromText } from '../src/risk-engine.js';
 import {
+  buildConfluencePageAri,
+  buildJiraIssueAri,
+  buildUserAri,
+  isAuthOrConsentError,
+  normalizeConfluenceGraphData,
+  normalizeDevArtifact,
+  normalizeIssueGraphData,
+} from '../src/twg-helpers.js';
+import {
   buildVelageistPrompt,
   computeReadiness,
   DEFAULT_WORKFLOW_POLICY,
@@ -227,5 +236,179 @@ describe('Velageist Forge v4 — Pre-Flight Risk & Confluence Key Extraction', (
     assert.equal(lowRisk.riskLevel, 'low');
     assert.equal(lowRisk.strategy, 'single-worktree');
     assert.equal(lowRisk.riskScore, 0);
+  });
+});
+
+describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
+  test('ARI builders produce valid Atlassian Resource Identifiers and reject empty inputs', () => {
+    assert.equal(
+      buildJiraIssueAri('cloud-123', '10001'),
+      'ari:cloud:jira:cloud-123:issue/10001'
+    );
+    assert.equal(buildJiraIssueAri('', '10001'), null);
+    assert.equal(buildJiraIssueAri('cloud-123', ''), null);
+
+    assert.equal(
+      buildUserAri('712020:abc'),
+      'ari:cloud:identity::user/712020:abc'
+    );
+    assert.equal(
+      buildUserAri('ari:cloud:identity::user/712020:abc'),
+      'ari:cloud:identity::user/712020:abc'
+    );
+    assert.equal(buildUserAri('   '), null);
+
+    assert.equal(
+      buildConfluencePageAri('cloud-123', '98765'),
+      'ari:cloud:confluence:cloud-123:page/98765'
+    );
+    assert.equal(buildConfluencePageAri('cloud-123', null), null);
+  });
+
+  test('normalizeDevArtifact normalizes PR, branch, commit, build, deployment, and repo nodes', () => {
+    const pr = normalizeDevArtifact({
+      __typename: 'ExternalPullRequest',
+      id: 'pr-1',
+      title: 'feat: add twg',
+      status: 'OPEN',
+      url: 'https://github.com/wenn-id/velageist-forge/pull/2',
+    });
+    assert.deepEqual(pr, {
+      kind: 'pull-request',
+      id: 'pr-1',
+      title: 'feat: add twg',
+      status: 'OPEN',
+      url: 'https://github.com/wenn-id/velageist-forge/pull/2',
+    });
+
+    const branch = normalizeDevArtifact({
+      __typename: 'ExternalBranch',
+      id: 'br-1',
+      name: 'chat/kan-1-twg',
+      url: 'https://github.com/wenn-id/velageist-forge/tree/chat/kan-1-twg',
+    });
+    assert.equal(branch.kind, 'branch');
+    assert.equal(branch.title, 'chat/kan-1-twg');
+    assert.equal(branch.status, 'ACTIVE');
+
+    const commit = normalizeDevArtifact({
+      __typename: 'ExternalCommit',
+      id: 'cm-1',
+      hash: 'abcdef1234567890',
+      message: 'First line summary\n\nLong body',
+      url: 'https://github.com/wenn-id/velageist-forge/commit/abcdef1',
+    });
+    assert.equal(commit.kind, 'commit');
+    assert.equal(commit.title, 'First line summary');
+    assert.equal(commit.status, 'abcdef1');
+
+    const build = normalizeDevArtifact({
+      __typename: 'ExternalBuild',
+      id: 'bd-1',
+      buildNumber: 42,
+      state: 'SUCCESSFUL',
+      url: 'https://ci.example.com/builds/42',
+    });
+    assert.deepEqual(build, {
+      kind: 'build',
+      id: 'bd-1',
+      title: 'Build #42',
+      status: 'SUCCESSFUL',
+      url: 'https://ci.example.com/builds/42',
+    });
+
+    const deploy = normalizeDevArtifact({
+      __typename: 'ExternalDeployment',
+      id: 'dp-1',
+      label: 'prod-us-east',
+      state: 'SUCCESSFUL',
+      url: 'https://ci.example.com/deploys/1',
+    });
+    assert.deepEqual(deploy, {
+      kind: 'deployment',
+      id: 'dp-1',
+      title: 'prod-us-east',
+      status: 'SUCCESSFUL',
+      url: 'https://ci.example.com/deploys/1',
+    });
+
+    assert.equal(normalizeDevArtifact({ __typename: 'ExternalDesign', id: 'ds-1' }), null);
+    assert.equal(normalizeDevArtifact(null), null);
+  });
+
+  test('normalizeIssueGraphData computes connected, partial, consent-needed, and unavailable states', () => {
+    const connected = normalizeIssueGraphData({
+      echoOk: true,
+      issueData: {
+        jiraWorkItemGoals: {
+          edges: [{ node: { __typename: 'AtlassianGoal', id: 'g1', key: 'GOAL-1', name: 'Ship Codegeist', url: 'https://x/g1' } }],
+        },
+        jiraWorkItemHierarchy: {
+          edges: [{ node: { __typename: 'JiraWorkItem', id: 'i1', key: 'KAN-0', summary: 'Parent Epic', status: { name: 'In Progress' }, webUrl: 'https://x/i1' } }],
+        },
+        jiraWorkItemDevelopmentArtifacts: {
+          edges: [{ node: { __typename: 'ExternalPullRequest', id: 'p1', title: 'PR #1', status: 'MERGED', url: 'https://x/p1' } }],
+        },
+      },
+      userData: {
+        atlassianUserInTeams: {
+          edges: [{ node: { __typename: 'AtlassianTeam', id: 't1', displayName: 'Core Platform', description: 'Infra', profileUrl: 'https://x/t1' } }],
+        },
+        atlassianUserAssignedJiraWorkItems: {
+          edges: [{ node: { __typename: 'JiraWorkItem', id: 'i2', key: 'KAN-1', summary: 'Health check', status: { name: 'To Do' }, webUrl: 'https://x/i2' } }],
+        },
+        atlassianUserContent: {
+          edges: [
+            { node: { __typename: 'ConfluencePage', id: 'c1', title: 'RFC 1', status: 'CURRENT', webUrl: 'https://x/c1' } },
+            { node: { __typename: 'JiraWorkItem', id: 'ignored', key: 'KAN-2', summary: 'Not a page' } },
+          ],
+        },
+      },
+      errors: [],
+    });
+    assert.equal(connected.status, 'connected');
+    assert.equal(connected.echoOk, true);
+    assert.equal(connected.counts.totalConnectedNodes, 6);
+    assert.equal(connected.userPages.length, 1);
+
+    const consent = normalizeIssueGraphData({
+      echoOk: true,
+      issueData: {},
+      userData: {},
+      errors: ['velageist_issueGoals: HTTP 403 Missing required scope read:graph:goal:atlassian'],
+    });
+    assert.equal(consent.status, 'consent-needed');
+    assert.equal(isAuthOrConsentError(consent.errors), true);
+
+    const partial = normalizeIssueGraphData({
+      echoOk: true,
+      issueData: {},
+      userData: {},
+      errors: ['velageist_issueGoals: timeout contacting upstream service'],
+    });
+    assert.equal(partial.status, 'partial');
+
+    const unavailable = normalizeIssueGraphData({
+      echoOk: false,
+      issueData: {},
+      userData: {},
+      errors: ['velageist_twgEcho: network error'],
+    });
+    assert.equal(unavailable.status, 'unavailable');
+  });
+
+  test('normalizeConfluenceGraphData extracts linked Confluence pages cleanly', () => {
+    const pages = normalizeConfluenceGraphData({
+      confluencePageLinkedConfluencePages: {
+        edges: [
+          { node: { __typename: 'ConfluencePage', id: 'p10', title: 'API Architecture', status: 'CURRENT', webUrl: 'https://x/p10' } },
+          { node: null },
+        ],
+      },
+    });
+    assert.deepEqual(pages, [
+      { id: 'p10', title: 'API Architecture', status: 'CURRENT', url: 'https://x/p10' },
+    ]);
+    assert.deepEqual(normalizeConfluenceGraphData(null), []);
   });
 });
