@@ -1,165 +1,45 @@
 import crypto from 'node:crypto';
 import Resolver from '@forge/resolver';
-import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
+import { extractAdfText } from './adf';
+import {
+  enrichJiraIssueSpec,
+  fetchIssueDetails,
+  postShipReportComment,
+  searchJiraIssuesViaJql,
+  transitionJiraIssue,
+} from './jira-client';
+import {
+  buildVelageistPrompt,
+  computeReadiness,
+  DEFAULT_WORKFLOW_POLICY,
+  evaluateShipConfidence,
+  projectKeyFromIssue,
+  slugifyBranch,
+  summarizeProjectReadiness,
+  VALID_STAGES,
+} from './readiness';
 
 const panelResolver = new Resolver();
 const missionResolver = new Resolver();
 
-const VALID_STAGES = new Set(['planning', 'coding', 'testing', 'pr-ready', 'blocked']);
 const BRIDGE_TOKEN_SECRET_KEY = 'velageist-bridge-token';
 const ALL_SESSIONS_INDEX_KEY = 'velageist-sessions-index';
+const WORKFLOW_POLICY_KEY = 'velageist-workflow-policy';
 
 function sessionKey(issueKey) {
   return `velageist-session:${String(issueKey).trim().toUpperCase()}`;
 }
 
-function projectKeyFromIssue(issueKey) {
-  const parts = String(issueKey || '').trim().toUpperCase().split('-');
-  return parts.length > 1 ? parts[0] : 'GENERAL';
+async function getWorkflowPolicy() {
+  const saved = await kvs.get(WORKFLOW_POLICY_KEY);
+  return { ...DEFAULT_WORKFLOW_POLICY, ...(saved || {}) };
 }
 
-function slugifyBranch(issueKey, summary) {
-  const cleanKey = String(issueKey || 'task')
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  const cleanSummary = String(summary || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36)
-    .replace(/-+$/, '');
-  return cleanSummary ? `${cleanKey}-${cleanSummary}` : cleanKey;
-}
-
-function extractAdfText(node) {
-  if (!node) return '';
-  if (typeof node === 'string') return node;
-  if (node.type === 'text' && typeof node.text === 'string') return node.text;
-  if (node.type === 'hardBreak') return '\n';
-  if (Array.isArray(node.content)) {
-    const joined = node.content.map(extractAdfText).join('');
-    if (['paragraph', 'heading', 'listItem', 'blockquote', 'codeBlock'].includes(node.type)) {
-      return `${joined}\n`;
-    }
-    return joined;
-  }
-  return '';
-}
-
-function buildAdfComment(title, lines) {
-  const content = [
-    {
-      type: 'heading',
-      attrs: { level: 3 },
-      content: [{ type: 'text', text: title }],
-    },
-    ...lines.filter(Boolean).map((line) => ({
-      type: 'paragraph',
-      content: [{ type: 'text', text: line }],
-    })),
-  ];
-  return {
-    type: 'doc',
-    version: 1,
-    content,
-  };
-}
-
-function computeReadiness(issue) {
-  const desc = (issue.description || '').trim();
-  const hasMeaningfulSummary = (issue.summary || '').trim().length >= 8;
-  const hasDescription = desc.length >= 40;
-  const hasAcceptanceCriteria =
-    /acceptance|criteria|given\s|when\s|then\s|expected|checklist|-\s*\[|should\s|must\s/i.test(
-      desc
-    );
-  const hasScopeSignals =
-    (issue.labels?.length || 0) > 0 ||
-    (issue.linkedIssues?.length || 0) > 0 ||
-    (issue.recentComments?.length || 0) > 0;
-  const hasPriorityOrAssignee =
-    Boolean(issue.priority && issue.priority !== 'None') ||
-    Boolean(issue.assignee && issue.assignee !== 'Unassigned');
-
-  const checks = [
-    { id: 'summary', label: 'Clear issue title', passed: hasMeaningfulSummary, weight: 20 },
-    { id: 'description', label: 'Detailed description (>= 40 chars)', passed: hasDescription, weight: 30 },
-    {
-      id: 'acceptance',
-      label: 'Acceptance criteria or expected behavior',
-      passed: hasAcceptanceCriteria,
-      weight: 30,
-    },
-    { id: 'signals', label: 'Labels, linked issues, or discussion context', passed: hasScopeSignals, weight: 10 },
-    { id: 'ownership', label: 'Priority or assignee set', passed: hasPriorityOrAssignee, weight: 10 },
-  ];
-
-  const score = checks.reduce((sum, item) => sum + (item.passed ? item.weight : 0), 0);
-  const level = score >= 80 ? 'ready' : score >= 50 ? 'partial' : 'needs-context';
-  const missing = checks.filter((c) => !c.passed).map((c) => c.label);
-
-  return { score, level, checks, missing };
-}
-
-function jiraClient(useAppAuth) {
-  return useAppAuth ? api.asApp() : api.asUser();
-}
-
-async function fetchIssueDetails(issueKey, { useAppAuth = false } = {}) {
-  const client = jiraClient(useAppAuth);
-  const response = await client.requestJira(
-    route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,priority,labels,issuelinks,comment,assignee,issuetype,updated`
-  );
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Failed to fetch Jira issue ${issueKey} (${response.status}): ${body}`);
-  }
-
-  const data = await response.json();
-  const fields = data.fields || {};
-  const comments = (fields.comment?.comments || []).slice(-5).map((c) => ({
-    author: c.author?.displayName || 'Unknown',
-    created: c.created,
-    body: extractAdfText(c.body).trim(),
-  }));
-
-  const linkedIssues = (fields.issuelinks || []).map((link) => {
-    const target = link.outwardIssue || link.inwardIssue;
-    return {
-      relation: link.outwardIssue ? link.type?.outward : link.type?.inward,
-      key: target?.key,
-      summary: target?.fields?.summary,
-      status: target?.fields?.status?.name,
-    };
-  });
-
-  const descriptionText = extractAdfText(fields.description).trim();
-  const branchSlug = slugifyBranch(data.key, fields.summary);
-
-  const issue = {
-    issueKey: data.key,
-    projectKey: projectKeyFromIssue(data.key),
-    issueType: fields.issuetype?.name || 'Task',
-    summary: fields.summary || '',
-    description: descriptionText,
-    status: fields.status?.name || 'Unknown',
-    priority: fields.priority?.name || 'Medium',
-    assignee: fields.assignee?.displayName || 'Unassigned',
-    labels: fields.labels || [],
-    updated: fields.updated || null,
-    linkedIssues,
-    recentComments: comments,
-    suggestedBranchSlug: branchSlug,
-    suggestedBranchName: `chat/${branchSlug}`,
-  };
-
-  return {
-    ...issue,
-    readiness: computeReadiness(issue),
-  };
+async function saveWorkflowPolicy(patch) {
+  const next = { ...(await getWorkflowPolicy()), ...(patch || {}) };
+  await kvs.set(WORKFLOW_POLICY_KEY, next);
+  return next;
 }
 
 async function upsertSessionIndex(session) {
@@ -175,6 +55,8 @@ async function upsertSessionIndex(session) {
       summary: session.summary,
       prUrl: session.prUrl || '',
       testResults: session.testResults || '',
+      confidence: session.confidence || null,
+      transitionedTo: session.transitionedTo || '',
       updatedAt: session.updatedAt,
     },
     ...filtered,
@@ -207,93 +89,60 @@ async function rotateBridgeToken() {
   return token;
 }
 
-function buildVelageistPrompt(issue) {
-  const lines = [
-    `Implement Jira issue ${issue.issueKey}: ${issue.summary}`,
-    `Type: ${issue.issueType} | Priority: ${issue.priority} | Status: ${issue.status}`,
-    `Suggested isolated worktree branch: ${issue.suggestedBranchName}`,
-    `Context Readiness Score: ${issue.readiness.score}/100 (${issue.readiness.level})`,
-  ];
-
-  if (issue.labels?.length) {
-    lines.push(`Labels: ${issue.labels.join(', ')}`);
-  }
-  if (issue.description) {
-    lines.push(`\nDescription & Acceptance Criteria:\n${issue.description}`);
-  }
-  if (issue.linkedIssues?.length) {
-    lines.push(
-      `\nLinked Issues:\n${issue.linkedIssues
-        .map((l) => `- [${l.relation}] ${l.key}: ${l.summary} (${l.status})`)
-        .join('\n')}`
-    );
-  }
-  if (issue.recentComments?.length) {
-    lines.push(
-      `\nRecent Jira Comments:\n${issue.recentComments
-        .map((c) => `- ${c.author}: ${c.body}`)
-        .join('\n')}`
-    );
-  }
-  lines.push(
-    `\nWorkflow (velageist-atlassian-bridge):\n1. Review the requirements and inspect the codebase before editing.\n2. Implement cleanly on branch ${issue.suggestedBranchName}.\n3. Run tests/typecheck and capture verification evidence.\n4. Report final stage, test output, and PR URL back to Jira via Velageist.`
-  );
-  return lines.join('\n');
+function stripRawAdf(issue) {
+  const { rawDescriptionAdf: _raw, ...clean } = issue;
+  return clean;
 }
 
+// --- 1. MCP / Rovo Tool: get-issue-context-bundle ---
 export async function getIssueContextBundle(payload, options = {}) {
   const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
   if (!issueKey) {
     return { error: 'issueKey is required' };
   }
 
-  const [issue, activeSession] = await Promise.all([
-    fetchIssueDetails(issueKey, options),
+  const policy = await getWorkflowPolicy();
+  const [rawIssue, activeSession] = await Promise.all([
+    fetchIssueDetails(issueKey, {
+      useAppAuth: Boolean(options.useAppAuth),
+      discoverConfluence: policy.discoverConfluenceSpecs,
+    }),
     kvs.get(sessionKey(issueKey)),
   ]);
 
+  const issue = stripRawAdf(rawIssue);
   return {
     issue,
     activeSession: activeSession || null,
+    policy,
     velageistDispatchPrompt: buildVelageistPrompt(issue),
   };
 }
 
+// --- 2. MCP / Rovo Tool: search-project-issues ---
 export async function searchProjectIssues(payload, options = {}) {
   const projectKey = payload?.projectKey ? String(payload.projectKey).trim().toUpperCase() : '';
-  const maxResults = Math.min(Math.max(Number(payload?.maxResults) || 20, 1), 50);
+  const maxResults = Math.min(Math.max(Number(payload?.maxResults) || 25, 1), 50);
+  const minReadiness = Number(payload?.minReadiness) || 0;
   const jql =
     payload?.jql?.trim() ||
     (projectKey
       ? `project = "${projectKey}" ORDER BY updated DESC`
       : 'updated >= -30d ORDER BY updated DESC');
 
-  const client = jiraClient(Boolean(options.useAppAuth));
-  const response = await client.requestJira(route`/rest/api/3/search/jql`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      jql,
-      maxResults,
-      fields: ['summary', 'description', 'status', 'priority', 'labels', 'assignee', 'issuetype', 'updated'],
-    }),
+  const data = await searchJiraIssuesViaJql({
+    jql,
+    maxResults,
+    useAppAuth: Boolean(options.useAppAuth),
   });
 
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Jira JQL search failed (${response.status}): ${body}`);
-  }
-
-  const data = await response.json();
   const sessionIndex = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
   const sessionByKey = new Map(sessionIndex.map((s) => [s.issueKey, s]));
 
-  const issues = (data.issues || []).map((raw) => {
+  const allIssues = (data.issues || []).map((raw) => {
     const fields = raw.fields || {};
     const description = extractAdfText(fields.description).trim();
+    const slug = slugifyBranch(raw.key, fields.summary);
     const base = {
       issueKey: raw.key,
       projectKey: projectKeyFromIssue(raw.key),
@@ -306,9 +155,11 @@ export async function searchProjectIssues(payload, options = {}) {
       labels: fields.labels || [],
       updated: fields.updated || null,
       linkedIssues: [],
+      remoteLinks: [],
+      confluenceDocs: [],
       recentComments: [],
-      suggestedBranchSlug: slugifyBranch(raw.key, fields.summary),
-      suggestedBranchName: `chat/${slugifyBranch(raw.key, fields.summary)}`,
+      suggestedBranchSlug: slug,
+      suggestedBranchName: `chat/${slug}`,
     };
     return {
       ...base,
@@ -317,6 +168,11 @@ export async function searchProjectIssues(payload, options = {}) {
     };
   });
 
+  const issues =
+    minReadiness > 0
+      ? allIssues.filter((i) => (i.readiness?.score ?? 0) >= minReadiness)
+      : allIssues;
+
   return {
     total: issues.length,
     jql,
@@ -324,14 +180,57 @@ export async function searchProjectIssues(payload, options = {}) {
   };
 }
 
-export async function registerAgentSession(payload) {
+// --- 3. MCP / Rovo Tool: enrich-issue-spec ---
+export async function enrichIssueSpec(payload, options = {}) {
+  const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
+  if (!issueKey) {
+    return { error: 'issueKey is required' };
+  }
+
+  const splitLines = (val) =>
+    Array.isArray(val)
+      ? val.map(String).filter(Boolean)
+      : typeof val === 'string'
+        ? val
+            .split('\n')
+            .map((s) => s.replace(/^[-*\s]+/, '').trim())
+            .filter(Boolean)
+        : undefined;
+
+  const enriched = await enrichJiraIssueSpec(issueKey, {
+    acceptanceCriteria: splitLines(payload?.acceptanceCriteria),
+    testPlan: splitLines(payload?.testPlan),
+    useAppAuth: Boolean(options.useAppAuth),
+  });
+
+  const issue = stripRawAdf(enriched);
+  return {
+    ok: true,
+    issue,
+    newReadinessScore: issue.readiness.score,
+    newReadinessLevel: issue.readiness.level,
+  };
+}
+
+// --- 4. MCP / Rovo Tool: register-agent-session ---
+export async function registerAgentSession(payload, options = {}) {
   const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
   if (!issueKey) {
     return { error: 'issueKey is required' };
   }
 
   const normalizedKey = String(issueKey).trim().toUpperCase();
+  const policy = await getWorkflowPolicy();
   const now = new Date().toISOString();
+
+  let transitionResult = { transitioned: false };
+  if (policy.autoTransitionOnStart && payload?.autoTransition !== false) {
+    transitionResult = await transitionJiraIssue(normalizedKey, 'in-progress', {
+      useAppAuth: Boolean(options.useAppAuth),
+    });
+  }
+
+  const confidence = evaluateShipConfidence({ stage: 'planning', policy });
   const session = {
     issueKey: normalizedKey,
     projectKey: projectKeyFromIssue(normalizedKey),
@@ -342,12 +241,16 @@ export async function registerAgentSession(payload) {
     summary: payload.planSummary || 'Agent session registered from Velageist workspace.',
     prUrl: '',
     testResults: '',
+    confidence,
+    transitionedTo: transitionResult.transitioned ? transitionResult.toStatus : '',
     startedAt: now,
     updatedAt: now,
     history: [
       {
         stage: 'planning',
-        summary: payload.planSummary || 'Session started in isolated worktree',
+        summary: transitionResult.transitioned
+          ? `${payload.planSummary || 'Session started'} (Jira moved to ${transitionResult.toStatus})`
+          : payload.planSummary || 'Session started in isolated worktree',
         at: now,
       },
     ],
@@ -355,9 +258,10 @@ export async function registerAgentSession(payload) {
 
   await kvs.set(sessionKey(normalizedKey), session);
   await upsertSessionIndex(session);
-  return { ok: true, session };
+  return { ok: true, session, transition: transitionResult };
 }
 
+// --- 5. MCP / Rovo Tool: post-agent-progress ---
 export async function postAgentProgress(payload, options = {}) {
   const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
   if (!issueKey) {
@@ -365,6 +269,7 @@ export async function postAgentProgress(payload, options = {}) {
   }
 
   const normalizedKey = String(issueKey).trim().toUpperCase();
+  const policy = await getWorkflowPolicy();
   const now = new Date().toISOString();
   const existing = (await kvs.get(sessionKey(normalizedKey))) || {
     issueKey: normalizedKey,
@@ -378,6 +283,27 @@ export async function postAgentProgress(payload, options = {}) {
   const requestedStage = String(payload.stage || 'coding').toLowerCase();
   const stage = VALID_STAGES.has(requestedStage) ? requestedStage : 'coding';
   const summary = payload.summary || `Updated stage to ${stage}`;
+  const prUrl = payload.prUrl !== undefined ? payload.prUrl : existing.prUrl || '';
+  const testResults =
+    payload.testResults !== undefined ? payload.testResults : existing.testResults || '';
+
+  const confidence = evaluateShipConfidence({ stage, testResults, prUrl, policy });
+
+  let transitionResult = { transitioned: false };
+  if (
+    stage === 'pr-ready' &&
+    policy.autoTransitionOnPrReady &&
+    payload?.autoTransition !== false &&
+    (!policy.requireVerificationForShip || confidence.verified)
+  ) {
+    transitionResult = await transitionJiraIssue(normalizedKey, 'in-review', {
+      useAppAuth: Boolean(options.useAppAuth),
+    });
+  } else if (stage === 'coding' && policy.autoTransitionOnStart && payload?.autoTransition !== false) {
+    transitionResult = await transitionJiraIssue(normalizedKey, 'in-progress', {
+      useAppAuth: Boolean(options.useAppAuth),
+    });
+  }
 
   const updated = {
     ...existing,
@@ -385,10 +311,23 @@ export async function postAgentProgress(payload, options = {}) {
     branchName: payload.branchName || existing.branchName,
     stage,
     summary,
-    prUrl: payload.prUrl !== undefined ? payload.prUrl : existing.prUrl || '',
-    testResults: payload.testResults !== undefined ? payload.testResults : existing.testResults || '',
+    prUrl,
+    testResults,
+    confidence,
+    transitionedTo: transitionResult.transitioned
+      ? transitionResult.toStatus
+      : existing.transitionedTo || '',
     updatedAt: now,
-    history: [...(existing.history || []).slice(-11), { stage, summary, at: now }],
+    history: [
+      ...(existing.history || []).slice(-11),
+      {
+        stage,
+        summary: transitionResult.transitioned
+          ? `${summary} (Jira -> ${transitionResult.toStatus})`
+          : summary,
+        at: now,
+      },
+    ],
   };
 
   await kvs.set(sessionKey(normalizedKey), updated);
@@ -396,25 +335,33 @@ export async function postAgentProgress(payload, options = {}) {
 
   let commentPosted = false;
   if (payload.addComment) {
-    const adf = buildAdfComment(`Velageist Agent Update — [${stage.toUpperCase()}]`, [
-      `Agent: ${updated.agentName} | Branch: ${updated.branchName}`,
-      `Summary: ${summary}`,
-      updated.testResults ? `Verification: ${updated.testResults}` : '',
-      updated.prUrl ? `Pull Request: ${updated.prUrl}` : '',
-    ]);
-
-    const client = jiraClient(Boolean(options.useAppAuth));
-    const res = await client.requestJira(route`/rest/api/3/issue/${normalizedKey}/comment`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: adf }),
-    });
-    commentPosted = res.ok;
+    commentPosted = await postShipReportComment(
+      normalizedKey,
+      {
+        stage,
+        agentName: updated.agentName,
+        branchName: updated.branchName,
+        summary,
+        testResults,
+        prUrl,
+        confidenceStatus: confidence.status,
+        confidenceReason: confidence.reason,
+        transitionedTo: transitionResult.transitioned ? transitionResult.toStatus : '',
+      },
+      { useAppAuth: Boolean(options.useAppAuth) }
+    );
   }
 
-  return { ok: true, session: updated, commentPosted };
+  return {
+    ok: true,
+    session: updated,
+    confidence,
+    transition: transitionResult,
+    commentPosted,
+  };
 }
 
+// --- 6. MCP / Rovo Tool: get-team-agent-activity ---
 export async function getTeamAgentActivity(payload) {
   const projectKey = payload?.projectKey ? String(payload.projectKey).trim().toUpperCase() : '';
   const all = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
@@ -423,6 +370,21 @@ export async function getTeamAgentActivity(payload) {
     projectKey: projectKey || 'ALL',
     count: sessions.length,
     sessions,
+  };
+}
+
+// --- 7. MCP / Rovo Tool: audit-project-readiness ---
+export async function auditProjectReadiness(payload, options = {}) {
+  const projectKey = payload?.projectKey ? String(payload.projectKey).trim().toUpperCase() : '';
+  const [issuesRes, activity] = await Promise.all([
+    searchProjectIssues({ projectKey, maxResults: 30 }, options),
+    getTeamAgentActivity({ projectKey }),
+  ]);
+
+  const metrics = summarizeProjectReadiness(issuesRes.issues || [], activity.sessions || []);
+  return {
+    projectKey: projectKey || 'ALL',
+    ...metrics,
   };
 }
 
@@ -439,10 +401,15 @@ panelResolver.define('dispatchFromPanel', async ({ payload, context }) => {
   const issueKey = context?.extension?.issue?.key;
   return registerAgentSession({
     issueKey,
-    agentName: payload?.agentName || 'Claude Code (via Velageist)',
+    agentName: payload?.agentName || 'Velageist Multi-Agent Workspace',
     branchName: payload?.branchName,
     planSummary: payload?.planSummary || 'Dispatched from Jira Issue Panel',
   });
+});
+
+panelResolver.define('enrichFromPanel', async ({ context }) => {
+  const issueKey = context?.extension?.issue?.key;
+  return enrichIssueSpec({ issueKey });
 });
 
 panelResolver.define('updateStageFromPanel', async ({ payload, context }) => {
@@ -451,6 +418,7 @@ panelResolver.define('updateStageFromPanel', async ({ payload, context }) => {
     issueKey,
     stage: payload?.stage || 'coding',
     summary: payload?.summary || 'Status updated from Jira panel',
+    testResults: payload?.testResults,
     addComment: Boolean(payload?.addComment),
   });
 });
@@ -467,23 +435,40 @@ panelResolver.define('clearSession', async ({ context }) => {
 // --- Mission Control Project Page Resolver ---
 missionResolver.define('getMissionData', async ({ context }) => {
   const projectKey = context?.extension?.project?.key || '';
-  const [activity, issuesResult, bridgeToken] = await Promise.all([
+  const [activity, issuesResult, bridgeToken, policy] = await Promise.all([
     getTeamAgentActivity({ projectKey }),
-    searchProjectIssues({ projectKey, maxResults: 20 }),
+    searchProjectIssues({ projectKey, maxResults: 30 }),
     getOrCreateBridgeToken(),
+    getWorkflowPolicy(),
   ]);
+
+  const issues = issuesResult.issues || [];
+  const sessions = activity.sessions || [];
+  const metrics = summarizeProjectReadiness(issues, sessions);
 
   return {
     projectKey,
     activity,
-    issues: issuesResult.issues || [],
+    issues,
+    metrics,
+    policy,
     bridgeToken,
   };
+});
+
+missionResolver.define('updatePolicy', async ({ payload }) => {
+  const policy = await saveWorkflowPolicy(payload);
+  return { ok: true, policy };
 });
 
 missionResolver.define('rotateToken', async () => {
   const bridgeToken = await rotateBridgeToken();
   return { bridgeToken };
+});
+
+missionResolver.define('enrichProjectIssue', async ({ payload }) => {
+  if (!payload?.issueKey) return { error: 'issueKey required' };
+  return enrichIssueSpec({ issueKey: payload.issueKey });
 });
 
 missionResolver.define('clearProjectSession', async ({ payload }) => {
@@ -544,7 +529,13 @@ export async function bridgeHandler(request) {
         return jsonResponse(200, {
           ok: true,
           service: 'Velageist Forge Bridge',
-          version: '0.2.0',
+          version: '3.0.0',
+          capabilities: [
+            'confluence-discovery',
+            'spec-enrichment',
+            'auto-transitions',
+            'ship-confidence-gate',
+          ],
           timestamp: new Date().toISOString(),
         });
 
@@ -554,14 +545,20 @@ export async function bridgeHandler(request) {
       case 'getContextBundle':
         return jsonResponse(200, await getIssueContextBundle(body, { useAppAuth: true }));
 
+      case 'enrichSpec':
+        return jsonResponse(200, await enrichIssueSpec(body, { useAppAuth: true }));
+
       case 'registerSession':
-        return jsonResponse(200, await registerAgentSession(body));
+        return jsonResponse(200, await registerAgentSession(body, { useAppAuth: true }));
 
       case 'postProgress':
         return jsonResponse(200, await postAgentProgress(body, { useAppAuth: true }));
 
       case 'listSessions':
         return jsonResponse(200, await getTeamAgentActivity(body));
+
+      case 'auditReadiness':
+        return jsonResponse(200, await auditProjectReadiness(body, { useAppAuth: true }));
 
       default:
         return jsonResponse(400, { error: `Unknown bridge action: ${action}` });

@@ -1,76 +1,181 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  appendSpecTemplateToAdf,
+  buildAdfShipReportComment,
+  extractAdfText,
+} from '../src/adf.js';
+import {
+  buildVelageistPrompt,
+  computeReadiness,
+  DEFAULT_WORKFLOW_POLICY,
+  evaluateShipConfidence,
+  selectTransitionTarget,
+  slugifyBranch,
+  summarizeProjectReadiness,
+} from '../src/readiness.js';
 
-// Lightweight pure unit checks verifying Velageist Forge contract & readiness rules
-function slugifyBranch(issueKey, summary) {
-  const cleanKey = String(issueKey || 'task')
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  const cleanSummary = String(summary || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36)
-    .replace(/-+$/, '');
-  return cleanSummary ? `${cleanKey}-${cleanSummary}` : cleanKey;
-}
-
-function computeReadiness(issue) {
-  const desc = (issue.description || '').trim();
-  const checks = [
-    { id: 'summary', passed: (issue.summary || '').trim().length >= 8, weight: 20 },
-    { id: 'description', passed: desc.length >= 40, weight: 30 },
-    {
-      id: 'acceptance',
-      passed: /acceptance|criteria|given\s|when\s|then\s|expected|checklist|-\s*\[|should\s|must\s/i.test(desc),
-      weight: 30,
-    },
-    {
-      id: 'signals',
-      passed:
-        (issue.labels?.length || 0) > 0 ||
-        (issue.linkedIssues?.length || 0) > 0 ||
-        (issue.recentComments?.length || 0) > 0,
-      weight: 10,
-    },
-    {
-      id: 'ownership',
-      passed:
-        Boolean(issue.priority && issue.priority !== 'None') ||
-        Boolean(issue.assignee && issue.assignee !== 'Unassigned'),
-      weight: 10,
-    },
-  ];
-  const score = checks.reduce((s, c) => s + (c.passed ? c.weight : 0), 0);
-  const level = score >= 80 ? 'ready' : score >= 50 ? 'partial' : 'needs-context';
-  return { score, level };
-}
-
-describe('Velageist Forge App logic', () => {
-  test('slugifyBranch formats Jira key + summary cleanly', () => {
-    assert.equal(slugifyBranch('KAN-1', 'Add Health Check Endpoint!'), 'kan-1-add-health-check-endpoint');
+describe('Velageist Forge v3 — Context Readiness Engine', () => {
+  test('slugifyBranch normalizes Jira key and long summary cleanly', () => {
+    assert.equal(
+      slugifyBranch('KAN-1', 'Add Health Check Endpoint!'),
+      'kan-1-add-health-check-endpoint'
+    );
+    const longSlug = slugifyBranch('PROJ-42', 'A'.repeat(60));
+    assert.ok(longSlug.startsWith('proj-42-'));
+    assert.ok(longSlug.length <= 46);
   });
 
-  test('computeReadiness returns ready (100) for complete spec and needs-context for sparse ticket', () => {
+  test('computeReadiness scores 6 dimensions (including Confluence specs) accurately', () => {
     const rich = computeReadiness({
       summary: 'Add health check endpoint for API',
-      description: 'Expose GET /health returning 200 OK.\nAcceptance criteria: must return uptime JSON.',
+      description:
+        'Expose GET /health returning 200 OK with uptime JSON.\nAcceptance criteria: unit tests must pass.',
+      confluenceDocs: [{ title: 'API Spec', url: 'https://velageist.atlassian.net/wiki/1' }],
       labels: ['backend'],
       priority: 'High',
       assignee: 'Alwan',
     });
     assert.equal(rich.score, 100);
     assert.equal(rich.level, 'ready');
+    assert.equal(rich.missing.length, 0);
 
     const sparse = computeReadiness({
       summary: 'Fix',
       description: 'broken',
+      confluenceDocs: [],
+      remoteLinks: [],
       labels: [],
       priority: 'None',
       assignee: 'Unassigned',
     });
     assert.equal(sparse.score, 0);
     assert.equal(sparse.level, 'needs-context');
+    assert.equal(sparse.missing.length, 6);
+  });
+
+  test('evaluateShipConfidence enforces verification evidence on pr-ready', () => {
+    const missingEvidence = evaluateShipConfidence({
+      stage: 'pr-ready',
+      testResults: '',
+      policy: DEFAULT_WORKFLOW_POLICY,
+    });
+    assert.equal(missingEvidence.status, 'unverified');
+    assert.equal(missingEvidence.verified, false);
+
+    const failingTests = evaluateShipConfidence({
+      stage: 'pr-ready',
+      testResults: '3 passed, 2 failed',
+      policy: DEFAULT_WORKFLOW_POLICY,
+    });
+    assert.equal(failingTests.status, 'unverified');
+    assert.equal(failingTests.verified, false);
+
+    const verified = evaluateShipConfidence({
+      stage: 'pr-ready',
+      testResults: 'npm test: 10 pass, 0 fail | forge lint: 0 errors',
+      prUrl: 'https://github.com/wenn-id/velageist-forge/pull/1',
+      policy: DEFAULT_WORKFLOW_POLICY,
+    });
+    assert.equal(verified.status, 'verified');
+    assert.equal(verified.verified, true);
+  });
+
+  test('selectTransitionTarget matches workflow names and falls back to status category', () => {
+    const transitions = [
+      { id: '11', name: 'To Do', to: { name: 'To Do', statusCategory: { key: 'new' } } },
+      { id: '21', name: 'In Progress', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+      { id: '31', name: 'In Review', to: { name: 'In Review', statusCategory: { key: 'indeterminate' } } },
+      { id: '41', name: 'Done', to: { name: 'Done', statusCategory: { key: 'done' } } },
+    ];
+    assert.equal(selectTransitionTarget(transitions, 'in-progress')?.id, '21');
+    assert.equal(selectTransitionTarget(transitions, 'in-review')?.id, '31');
+
+    const minimalBoard = [
+      { id: '1', name: 'Active Work', to: { name: 'Active Work', statusCategory: { key: 'indeterminate' } } },
+      { id: '2', name: 'Shipped', to: { name: 'Shipped', statusCategory: { key: 'done' } } },
+    ];
+    assert.equal(selectTransitionTarget(minimalBoard, 'in-progress')?.id, '1');
+    assert.equal(selectTransitionTarget(minimalBoard, 'in-review')?.id, '2');
+  });
+
+  test('summarizeProjectReadiness computes averages and Verified Ship Rate', () => {
+    const summary = summarizeProjectReadiness(
+      [
+        { issueKey: 'KAN-1', summary: 'Ready task', readiness: { score: 90, missing: [] } },
+        { issueKey: 'KAN-2', summary: 'Sparse', readiness: { score: 30, missing: ['Description'] } },
+      ],
+      [
+        { issueKey: 'KAN-1', stage: 'pr-ready', confidence: { verified: true } },
+        { issueKey: 'KAN-2', stage: 'pr-ready', confidence: { verified: false } },
+      ]
+    );
+    assert.equal(summary.avgScore, 60);
+    assert.equal(summary.readyCount, 1);
+    assert.equal(summary.needsContextCount, 1);
+    assert.equal(summary.verifiedShipRate, 50);
+  });
+});
+
+describe('Velageist Forge v3 — ADF Builders & Spec Enrichment', () => {
+  test('appendSpecTemplateToAdf lifts a sparse ticket above 50+ readiness when extracted', () => {
+    const enriched = appendSpecTemplateToAdf(null, {
+      issueKey: 'KAN-9',
+      summary: 'Implement OAuth refresh flow',
+    });
+    const text = extractAdfText(enriched);
+    assert.match(text, /Velageist Engineering Spec/);
+    assert.match(text, /Acceptance Criteria:/);
+    assert.match(text, /Verification Plan:/);
+
+    const readiness = computeReadiness({
+      summary: 'Implement OAuth refresh flow',
+      description: text,
+      priority: 'High',
+      labels: ['auth'],
+      confluenceDocs: [],
+      remoteLinks: [],
+    });
+    assert.ok(readiness.score >= 80, `Expected >= 80, got ${readiness.score}`);
+  });
+
+  test('buildAdfShipReportComment renders verification block, PR link, and transition note', () => {
+    const doc = buildAdfShipReportComment({
+      stage: 'pr-ready',
+      agentName: 'Claude Code',
+      branchName: 'chat/kan-1-health',
+      summary: 'Added /health route',
+      testResults: '7 passed, 0 failed',
+      prUrl: 'https://github.com/wenn-id/velageist-forge/pull/1',
+      confidenceStatus: 'verified',
+      transitionedTo: 'In Review',
+    });
+    const text = extractAdfText(doc);
+    assert.match(text, /Velageist Ship Report — \[PR-READY\]/);
+    assert.match(text, /VERIFIED/);
+    assert.match(text, /7 passed, 0 failed/);
+    assert.match(text, /In Review/);
+  });
+
+  test('buildVelageistPrompt includes Confluence specs when discovered', () => {
+    const prompt = buildVelageistPrompt({
+      issueKey: 'KAN-1',
+      summary: 'Add health check endpoint',
+      issueType: 'Task',
+      priority: 'High',
+      status: 'To Do',
+      suggestedBranchName: 'chat/kan-1-add-health-check-endpoint',
+      readiness: { score: 90, level: 'ready', missing: [] },
+      labels: ['api'],
+      description: 'Return 200 OK',
+      confluenceDocs: [
+        { title: 'Health API RFC', url: 'https://velageist.atlassian.net/wiki/rfc', excerpt: 'JSON schema' },
+      ],
+      remoteLinks: [],
+      linkedIssues: [],
+      recentComments: [],
+    });
+    assert.match(prompt, /Matched Confluence Specs:/);
+    assert.match(prompt, /Health API RFC/);
   });
 });

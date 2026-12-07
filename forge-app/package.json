@@ -1,7 +1,8 @@
 {
   "name": "velageist-forge",
-  "version": "0.1.0",
-  "description": "Velageist — Codegeist 2026 Forge App (rovo:mcp + rovo:agent + Jira Issue Panel) bridging Atlassian context with local multi-agent coding workspaces.",
+  "version": "3.0.0",
+  "type": "module",
+  "description": "Velageist — Codegeist 2026 Forge App (Jira + Confluence Context Engine, 7 rovo:mcp tools, rovo:agent, Mission Control, Auto-Transition & Ship Confidence Gate).",
   "main": "src/index.js",
   "scripts": {
     "test": "node --test test/forge-logic.test.mjs",

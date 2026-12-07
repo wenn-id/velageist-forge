@@ -28,47 +28,52 @@ modules:
       tools:
         - get-issue-context-bundle
         - search-project-issues
+        - enrich-issue-spec
         - register-agent-session
         - post-agent-progress
         - get-team-agent-activity
+        - audit-project-readiness
 
   rovo:agent:
     - key: velageist-coordinator
       name: Velageist Context Coordinator
       description: >
-        Prepares context-complete engineering briefs from Jira issues, scores
-        context readiness, and coordinates local multi-agent coding sessions
-        running in Velageist.
+        Audits Jira & Confluence engineering context readiness, enriches missing
+        acceptance criteria, coordinates local multi-agent coding sessions, and
+        enforces test verification confidence gates.
       prompt: >
         You are the Velageist Context Coordinator for software teams ("Build with
         context. Ship with confidence.").
-        When asked to prepare a Jira issue for a local coding agent, call
-        get-issue-context-bundle, highlight the context readiness score and any
-        missing acceptance criteria, suggest the isolated worktree branch name,
-        and summarize the implementation checklist.
-        When asked about active coding agents across a project or sprint, call
-        get-team-agent-activity or search-project-issues.
+        1. When asked to prepare a Jira ticket for a coding agent, call
+           get-issue-context-bundle and report the 0-100 Context Readiness Score,
+           matched Confluence specs, missing gaps, and suggested worktree branch.
+        2. When a ticket is missing acceptance criteria or a test plan, offer to
+           call enrich-issue-spec with concrete, testable acceptance criteria and
+           verification steps.
+        3. When asked about sprint or project health, call audit-project-readiness
+           or get-team-agent-activity to summarize context-ready tickets, active
+           coding agents, and Verified Ship Rate.
       conversationStarters:
         - Prepare this Jira issue for a Velageist coding agent
-        - Audit context readiness and missing specs for this ticket
-        - Show all active Velageist coding agents in this project
+        - Enrich this ticket with acceptance criteria and a verification plan
+        - Audit project context readiness and active coding agents
       actions:
         - get-issue-context-bundle
         - search-project-issues
+        - enrich-issue-spec
         - register-agent-session
         - post-agent-progress
         - get-team-agent-activity
+        - audit-project-readiness
 
   action:
     - key: get-issue-context-bundle
-      name: Get Jira issue context bundle
+      name: Get Jira & Confluence issue context bundle
       function: mcp-get-context
       actionVerb: GET
       description: >
-        Fetches full Jira issue context (summary, description, status, priority,
-        labels, linked issues, recent comments), computes a 0-100 context
-        readiness score with checklist, and returns any active Velageist coding
-        agent session tracked for the issue.
+        Fetches Jira issue details, matching Confluence specs, 6-dimension
+        0-100 Context Readiness Score, and any active Velageist agent session.
       inputs:
         issueKey:
           title: Issue Key
@@ -81,8 +86,9 @@ modules:
       function: mcp-search-issues
       actionVerb: GET
       description: >
-        Searches open Jira issues in a project (or via custom JQL) so local
-        coding agents in Velageist can discover ready-to-work tasks.
+        Searches Jira issues in a project (or via custom JQL), optionally
+        filtering by minimum Context Readiness Score so coding agents pick
+        well-specified work first.
       inputs:
         projectKey:
           title: Project Key
@@ -93,21 +99,51 @@ modules:
           title: Custom JQL
           type: string
           required: false
-          description: Optional JQL filter overriding the default open-issues query
+          description: Optional JQL filter overriding the default query
+        minReadiness:
+          title: Minimum Readiness Score
+          type: number
+          required: false
+          description: Only return issues with readiness score >= this number (0-100)
         maxResults:
           title: Max Results
           type: number
           required: false
-          description: Maximum number of issues to return (default 20, max 50)
+          description: Maximum number of issues to return (default 25, max 50)
+
+    - key: enrich-issue-spec
+      name: Enrich Jira issue with engineering spec
+      function: mcp-enrich-spec
+      actionVerb: UPDATE
+      description: >
+        Appends a structured Velageist Engineering Spec (Acceptance Criteria and
+        Verification Plan) in ADF format to a Jira issue description, lifting its
+        Context Readiness Score before agent dispatch.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: The Jira issue key, e.g. KAN-1
+        acceptanceCriteria:
+          title: Acceptance Criteria
+          type: string
+          required: false
+          description: Newline-separated acceptance criteria items
+        testPlan:
+          title: Verification Plan
+          type: string
+          required: false
+          description: Newline-separated test & verification steps
 
     - key: register-agent-session
       name: Register Velageist agent session
       function: mcp-register-session
       actionVerb: CREATE
       description: >
-        Registers an active local Velageist coding agent session (agent name, git
-        branch, worktree slug, and implementation plan) on both the Jira issue
-        panel and Velageist Mission Control.
+        Registers an active local Velageist coding agent session on the Jira
+        issue panel and Mission Control, and automatically transitions the Jira
+        issue to In Progress when enabled by project policy.
       inputs:
         issueKey:
           title: Issue Key
@@ -131,13 +167,12 @@ modules:
           description: Concise summary of the implementation plan
 
     - key: post-agent-progress
-      name: Post Velageist agent progress
+      name: Post Velageist agent progress and ship report
       function: mcp-post-progress
       actionVerb: UPDATE
       description: >
-        Updates the active Velageist coding agent session stage (planning, coding,
-        testing, pr-ready, blocked), stores test verification evidence and PR URL,
-        and optionally posts a structured progress comment on the Jira issue.
+        Updates agent stage, checks the Ship Confidence verification gate,
+        auto-transitions verified PRs to In Review, and posts a Jira Ship Report.
       inputs:
         issueKey:
           title: Issue Key
@@ -168,7 +203,7 @@ modules:
           title: Add Jira Comment
           type: boolean
           required: false
-          description: Whether to append a structured progress comment on the Jira issue
+          description: Whether to post a structured ADF Ship Report comment on Jira
 
     - key: get-team-agent-activity
       name: Get team Velageist agent activity
@@ -176,13 +211,28 @@ modules:
       actionVerb: GET
       description: >
         Lists all active and recent Velageist coding agent sessions across a Jira
-        project so teams can see live branches, stages, verification status, and PRs.
+        project including branch names, stages, Ship Confidence verification status,
+        and PR links.
       inputs:
         projectKey:
           title: Project Key
           type: string
           required: false
           description: Optional Jira project key filter, e.g. KAN
+
+    - key: audit-project-readiness
+      name: Audit project context readiness and ship confidence
+      function: mcp-audit-readiness
+      actionVerb: GET
+      description: >
+        Audits average Context Readiness Score, agent-ready vs under-specified
+        tickets, and Verified Ship Rate across a Jira project.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: false
+          description: Jira project key to audit, e.g. KAN
 
   function:
     - key: panel-resolver
@@ -195,12 +245,16 @@ modules:
       handler: index.getIssueContextBundle
     - key: mcp-search-issues
       handler: index.searchProjectIssues
+    - key: mcp-enrich-spec
+      handler: index.enrichIssueSpec
     - key: mcp-register-session
       handler: index.registerAgentSession
     - key: mcp-post-progress
       handler: index.postAgentProgress
     - key: mcp-team-activity
       handler: index.getTeamAgentActivity
+    - key: mcp-audit-readiness
+      handler: index.auditProjectReadiness
 
 resources:
   - key: issue-panel
@@ -212,6 +266,8 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - read:page:confluence
+    - search:confluence
     - storage:app
 
 app:

@@ -4,13 +4,21 @@ import ForgeReconciler, {
   Box,
   Button,
   CodeBlock,
+  DynamicTable,
   Heading,
   Inline,
   Link,
   Lozenge,
+  ProgressBar,
   SectionMessage,
   Stack,
+  Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
+  Toggle,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -22,11 +30,41 @@ const STAGE_APPEARANCE = {
   blocked: 'removed',
 };
 
+const CONFIDENCE_APPEARANCE = {
+  verified: 'success',
+  unverified: 'removed',
+  blocked: 'removed',
+  'in-progress': 'inprogress',
+};
+
+const SESSIONS_HEAD = {
+  cells: [
+    { key: 'issue', content: 'Issue', isSortable: true },
+    { key: 'agent', content: 'Agent & Branch' },
+    { key: 'stage', content: 'Stage', isSortable: true },
+    { key: 'confidence', content: 'Ship Confidence' },
+    { key: 'evidence', content: 'Verification / PR' },
+    { key: 'actions', content: 'Actions' },
+  ],
+};
+
+const ISSUES_HEAD = {
+  cells: [
+    { key: 'issue', content: 'Issue', isSortable: true },
+    { key: 'summary', content: 'Summary' },
+    { key: 'status', content: 'Jira Status', isSortable: true },
+    { key: 'readiness', content: 'Context Readiness', isSortable: true },
+    { key: 'gaps', content: 'Missing Context' },
+    { key: 'action', content: 'Action' },
+  ],
+};
+
 const MissionControlApp = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
 
   const loadData = async () => {
@@ -46,12 +84,26 @@ const MissionControlApp = () => {
     loadData();
   }, []);
 
+  const handleTogglePolicy = async (key, checked) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await invoke('updatePolicy', { [key]: checked });
+      setData((prev) => (prev ? { ...prev, policy: res.policy } : prev));
+      setNotice('Saved Velageist workflow policy.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRotateToken = async () => {
     setBusy(true);
+    setNotice(null);
     try {
       const res = await invoke('rotateToken');
       setData((prev) => (prev ? { ...prev, bridgeToken: res.bridgeToken } : prev));
       setShowToken(true);
+      setNotice('Rotated encrypted bridge token. Update the token in Velageist Desktop.');
     } finally {
       setBusy(false);
     }
@@ -59,8 +111,23 @@ const MissionControlApp = () => {
 
   const handleClearSession = async (issueKey) => {
     setBusy(true);
+    setNotice(null);
     try {
       await invoke('clearProjectSession', { issueKey });
+      await loadData();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEnrichIssue = async (issueKey) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await invoke('enrichProjectIssue', { issueKey });
+      if (res?.ok) {
+        setNotice(`Enriched ${issueKey} — new Context Readiness: ${res.newReadinessScore}/100.`);
+      }
       await loadData();
     } finally {
       setBusy(false);
@@ -81,126 +148,281 @@ const MissionControlApp = () => {
 
   const sessions = data?.activity?.sessions || [];
   const issues = data?.issues || [];
+  const metrics = data?.metrics || {
+    totalIssues: issues.length,
+    avgScore: 0,
+    readyCount: 0,
+    needsContextCount: 0,
+    activeSessionsCount: sessions.length,
+    prReadyCount: 0,
+    verifiedShipRate: 100,
+  };
+  const policy = data?.policy || {};
   const token = data?.bridgeToken || '';
-  const readyCount = issues.filter((i) => i.readiness?.score >= 80).length;
+
+  const sessionRows = sessions.map((s) => ({
+    key: s.issueKey,
+    cells: [
+      { key: 'issue', content: <Lozenge appearance="default">{s.issueKey}</Lozenge> },
+      {
+        key: 'agent',
+        content: (
+          <Stack space="space.025">
+            <Text>
+              <Strong>{s.agentName}</Strong>
+            </Text>
+            <Text>{s.branchName}</Text>
+          </Stack>
+        ),
+      },
+      {
+        key: 'stage',
+        content: <Lozenge appearance={STAGE_APPEARANCE[s.stage] || 'default'}>{s.stage}</Lozenge>,
+      },
+      {
+        key: 'confidence',
+        content: s.confidence ? (
+          <Lozenge appearance={CONFIDENCE_APPEARANCE[s.confidence.status] || 'default'}>
+            {s.confidence.status === 'verified'
+              ? 'VERIFIED'
+              : s.confidence.status.toUpperCase()}
+          </Lozenge>
+        ) : (
+          <Lozenge>TRACKED</Lozenge>
+        ),
+      },
+      {
+        key: 'evidence',
+        content: (
+          <Stack space="space.025">
+            {s.testResults ? <Text>{s.testResults}</Text> : <Text>{s.summary || '—'}</Text>}
+            {s.prUrl ? <Link href={s.prUrl}>Open PR</Link> : null}
+          </Stack>
+        ),
+      },
+      {
+        key: 'actions',
+        content: (
+          <Button
+            appearance="subtle"
+            onClick={() => handleClearSession(s.issueKey)}
+            isDisabled={busy}
+          >
+            Clear
+          </Button>
+        ),
+      },
+    ],
+  }));
+
+  const issueRows = issues.map((issue) => {
+    const score = issue.readiness?.score ?? 0;
+    const missing = issue.readiness?.missing || [];
+    return {
+      key: issue.issueKey,
+      cells: [
+        { key: 'issue', content: <Lozenge appearance="default">{issue.issueKey}</Lozenge> },
+        { key: 'summary', content: <Text>{issue.summary}</Text> },
+        { key: 'status', content: <Lozenge appearance="inprogress">{issue.status}</Lozenge> },
+        {
+          key: 'readiness',
+          content: (
+            <Badge appearance={score >= 80 ? 'added' : 'important'}>{score}/100</Badge>
+          ),
+        },
+        {
+          key: 'gaps',
+          content: (
+            <Text>{missing.length > 0 ? missing.slice(0, 2).join(', ') : 'All checks passed'}</Text>
+          ),
+        },
+        {
+          key: 'action',
+          content:
+            score < 80 ? (
+              <Button
+                appearance="subtle"
+                onClick={() => handleEnrichIssue(issue.issueKey)}
+                isDisabled={busy}
+              >
+                Enrich Spec
+              </Button>
+            ) : (
+              <Lozenge appearance="success">AGENT READY</Lozenge>
+            ),
+        },
+      ],
+    };
+  });
 
   return (
-    <Stack space="space.300">
-      <Inline spread="space-between" alignBlock="center">
-        <Stack space="space.050">
-          <Heading as="h2">Velageist Mission Control — {data?.projectKey || 'Project'}</Heading>
-          <Text>
-            Live visibility across local multi-agent worktrees bridged with Atlassian Forge & MCP.
-          </Text>
-        </Stack>
-        <Button appearance="primary" onClick={loadData} isDisabled={busy}>
-          Refresh Dashboard
-        </Button>
-      </Inline>
-
-      <Inline space="space.200">
-        <Box>
-          <Inline space="space.100" alignBlock="center">
-            <Text>Active Agent Sessions:</Text>
-            <Badge appearance="primary">{sessions.length}</Badge>
-          </Inline>
-        </Box>
-        <Box>
-          <Inline space="space.100" alignBlock="center">
-            <Text>Tracked Issues:</Text>
-            <Badge>{issues.length}</Badge>
-          </Inline>
-        </Box>
-        <Box>
-          <Inline space="space.100" alignBlock="center">
-            <Text>Context-Ready Issues (&gt;=80):</Text>
-            <Badge appearance="added">{readyCount}</Badge>
-          </Inline>
-        </Box>
-      </Inline>
-
-      <Stack space="space.150">
-        <Heading as="h3">Active Coding Agent Sessions</Heading>
-        {sessions.length === 0 ? (
-          <SectionMessage appearance="information" title="No active local agents yet">
+    <Box padding="space.100">
+      <Stack space="space.300">
+        <Inline spread="space-between" alignBlock="center">
+          <Stack space="space.050">
+            <Heading as="h2">Velageist Mission Control — {data?.projectKey || 'Project'}</Heading>
             <Text>
-              Connect the Velageist Desktop Client using the bridge token below, pick any Jira
-              ticket, and click Start Working in Worktree to see live agent sessions here.
+              Context-first multi-agent orchestration across Jira, Confluence, Rovo MCP, and local
+              isolated Git worktrees.
             </Text>
+          </Stack>
+          <Button appearance="primary" onClick={loadData} isDisabled={busy}>
+            Refresh Mission Control
+          </Button>
+        </Inline>
+
+        {notice ? (
+          <SectionMessage appearance="confirmation" title="Updated">
+            <Text>{notice}</Text>
           </SectionMessage>
-        ) : (
-          sessions.map((s) => (
-            <SectionMessage
-              key={s.issueKey}
-              appearance={s.stage === 'blocked' ? 'warning' : 'information'}
-              title={`${s.issueKey} — ${s.agentName}`}
-            >
-              <Stack space="space.075">
-                <Inline space="space.100" alignBlock="center">
-                  <Lozenge appearance={STAGE_APPEARANCE[s.stage] || 'default'}>{s.stage}</Lozenge>
-                  <Text>Branch: {s.branchName}</Text>
-                </Inline>
-                {s.summary ? <Text>Summary: {s.summary}</Text> : null}
-                {s.testResults ? <Text>Verification: {s.testResults}</Text> : null}
-                <Inline space="space.100" alignBlock="center">
-                  {s.prUrl ? <Link href={s.prUrl}>Open Pull Request</Link> : null}
-                  <Button
-                    appearance="subtle"
-                    onClick={() => handleClearSession(s.issueKey)}
-                    isDisabled={busy}
-                  >
-                    Clear
-                  </Button>
-                </Inline>
-              </Stack>
-            </SectionMessage>
-          ))
-        )}
-      </Stack>
+        ) : null}
 
-      <Stack space="space.150">
-        <Heading as="h3">Project Issues & Context Readiness</Heading>
-        {issues.length === 0 ? (
-          <Text>No issues found in project {data?.projectKey}. Create a Jira issue to begin.</Text>
-        ) : (
-          issues.slice(0, 12).map((issue) => (
-            <Box key={issue.issueKey}>
-              <Inline spread="space-between" alignBlock="center">
-                <Inline space="space.100" alignBlock="center">
-                  <Lozenge appearance="default">{issue.issueKey}</Lozenge>
-                  <Text>{issue.summary}</Text>
-                </Inline>
-                <Inline space="space.100" alignBlock="center">
-                  <Badge appearance={issue.readiness?.score >= 80 ? 'added' : 'important'}>
-                    Context {issue.readiness?.score ?? 0}/100
-                  </Badge>
-                  <Lozenge appearance="inprogress">{issue.status}</Lozenge>
-                </Inline>
-              </Inline>
-            </Box>
-          ))
-        )}
-      </Stack>
-
-      <SectionMessage appearance="discovery" title="Pair Velageist Desktop Client">
         <Stack space="space.100">
-          <Text>
-            Paste your Forge Web Trigger URL and Workspace Bridge Token inside Velageist Desktop
-            (Command Palette → Jira: Open Velageist Bridge) to stream live issues and sync agent
-            progress.
-          </Text>
-          <Inline space="space.100">
-            <Button appearance="subtle" onClick={() => setShowToken((v) => !v)}>
-              {showToken ? 'Hide Bridge Token' : 'Reveal Bridge Token'}
-            </Button>
-            <Button appearance="subtle" onClick={handleRotateToken} isDisabled={busy}>
-              Rotate Token
-            </Button>
+          <Inline space="space.200">
+            <Inline space="space.100" alignBlock="center">
+              <Text>
+                <Strong>Active Agents:</Strong>
+              </Text>
+              <Badge appearance="primary">{metrics.activeSessionsCount}</Badge>
+            </Inline>
+            <Inline space="space.100" alignBlock="center">
+              <Text>
+                <Strong>Avg Context Readiness:</Strong>
+              </Text>
+              <Badge appearance={metrics.avgScore >= 80 ? 'added' : 'important'}>
+                {metrics.avgScore}/100
+              </Badge>
+            </Inline>
+            <Inline space="space.100" alignBlock="center">
+              <Text>
+                <Strong>Agent-Ready Tickets:</Strong>
+              </Text>
+              <Badge appearance="added">
+                {metrics.readyCount}/{metrics.totalIssues}
+              </Badge>
+            </Inline>
+            <Inline space="space.100" alignBlock="center">
+              <Text>
+                <Strong>Verified Ship Rate:</Strong>
+              </Text>
+              <Badge appearance={metrics.verifiedShipRate >= 80 ? 'added' : 'important'}>
+                {metrics.verifiedShipRate}%
+              </Badge>
+            </Inline>
           </Inline>
-          {showToken && token ? <CodeBlock language="text" text={token} /> : null}
+          <ProgressBar
+            ariaLabel="Average project context readiness"
+            value={Math.min(Math.max(metrics.avgScore / 100, 0), 1)}
+            appearance={metrics.avgScore >= 80 ? 'success' : 'default'}
+          />
         </Stack>
-      </SectionMessage>
-    </Stack>
+
+        <Tabs id="velageist-mission-tabs">
+          <TabList>
+            <Tab>Live Agent Sessions ({sessions.length})</Tab>
+            <Tab>Backlog Readiness Audit ({issues.length})</Tab>
+            <Tab>Workflow Policy & Desktop Pairing</Tab>
+          </TabList>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <DynamicTable
+                caption="Active and recent Velageist coding agent sessions"
+                head={SESSIONS_HEAD}
+                rows={sessionRows}
+                rowsPerPage={10}
+                emptyView="No active coding agent sessions yet. Launch a Jira ticket from Velageist Desktop or invoke rovo:mcp register-agent-session."
+              />
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <DynamicTable
+                caption="Project backlog Context Readiness Audit"
+                head={ISSUES_HEAD}
+                rows={issueRows}
+                rowsPerPage={12}
+                emptyView={`No issues found in project ${data?.projectKey}. Create a Jira ticket to begin.`}
+              />
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.250">
+                <Stack space="space.150">
+                  <Heading as="h3">Automated Jira & Ship Confidence Policy</Heading>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-auto-start"
+                      isChecked={Boolean(policy.autoTransitionOnStart)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('autoTransitionOnStart', e.target.checked)
+                      }
+                    />
+                    <Text>Auto-transition Jira issue to In Progress when an agent starts</Text>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-auto-pr"
+                      isChecked={Boolean(policy.autoTransitionOnPrReady)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('autoTransitionOnPrReady', e.target.checked)
+                      }
+                    />
+                    <Text>Auto-transition Jira issue to In Review when PR Ready &amp; Verified</Text>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-verify-gate"
+                      isChecked={Boolean(policy.requireVerificationForShip)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('requireVerificationForShip', e.target.checked)
+                      }
+                    />
+                    <Text>Enforce Ship Confidence Gate (flag PR Ready runs missing test output)</Text>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle
+                      id="policy-confluence"
+                      isChecked={Boolean(policy.discoverConfluenceSpecs)}
+                      isDisabled={busy}
+                      onChange={(e) =>
+                        handleTogglePolicy('discoverConfluenceSpecs', e.target.checked)
+                      }
+                    />
+                    <Text>Auto-discover matching Confluence specs via CQL</Text>
+                  </Inline>
+                </Stack>
+
+                <SectionMessage appearance="discovery" title="Pair Velageist Desktop Client">
+                  <Stack space="space.100">
+                    <Text>
+                      Copy your encrypted Workspace Bridge Token below and paste it inside Velageist
+                      Desktop (Jira Bridge → Bridge Setup) to stream live issues, enrich specs, and
+                      sync Ship Reports.
+                    </Text>
+                    <Inline space="space.100">
+                      <Button appearance="subtle" onClick={() => setShowToken((v) => !v)}>
+                        {showToken ? 'Hide Bridge Token' : 'Reveal Bridge Token'}
+                      </Button>
+                      <Button appearance="subtle" onClick={handleRotateToken} isDisabled={busy}>
+                        Rotate Token
+                      </Button>
+                    </Inline>
+                    {showToken && token ? <CodeBlock language="text" text={token} /> : null}
+                  </Stack>
+                </SectionMessage>
+              </Stack>
+            </Box>
+          </TabPanel>
+        </Tabs>
+      </Stack>
+    </Box>
   );
 };
 
