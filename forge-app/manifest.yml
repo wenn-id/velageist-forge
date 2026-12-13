@@ -195,6 +195,16 @@ modules:
         Registers an active local Velageist coding agent session on Jira and
         automatically transitions the ticket to In Progress.
       inputs:
+        sessionId:
+          title: Session ID
+          type: string
+          required: false
+          description: Stable worker ID. Use a distinct ID for each worker on this issue.
+        eventId:
+          title: Event ID
+          type: string
+          required: false
+          description: Unique operation ID. Reuse only when retrying the same request.
         issueKey:
           title: Issue Key
           type: string
@@ -224,6 +234,21 @@ modules:
         Updates agent stage, checks the Ship Confidence verification gate,
         auto-transitions verified PRs to In Review, and posts a Jira Ship Report.
       inputs:
+        sessionId:
+          title: Session ID
+          type: string
+          required: false
+          description: Stable worker ID. Use a distinct ID for each worker on this issue.
+        eventId:
+          title: Event ID
+          type: string
+          required: false
+          description: Unique operation ID. Reuse only when retrying the same request.
+        expectedRevision:
+          title: Current session revision
+          type: string
+          required: false
+          description: Read from get-team-agent-activity before a scoped update or clear.
         issueKey:
           title: Issue Key
           type: string
@@ -233,7 +258,7 @@ modules:
           title: Stage
           type: string
           required: true
-          description: One of planning, coding, testing, pr-ready, blocked
+          description: One of planning, coding, testing, pr-ready, blocked or clear. Clear requires explicit session and revision.
         summary:
           title: Progress Summary
           type: string
@@ -263,6 +288,16 @@ modules:
         Lists active and recent Velageist coding agent sessions across a Jira
         project with branches, stages, verification status, and PR links.
       inputs:
+        sessionId:
+          title: Session ID
+          type: string
+          required: false
+          description: Filter by worker ID.
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Return all sessions on this issue.
         projectKey:
           title: Project Key
           type: string

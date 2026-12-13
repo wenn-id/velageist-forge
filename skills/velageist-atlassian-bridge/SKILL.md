@@ -24,11 +24,11 @@ Use this skill whenever a developer dispatches a Jira issue to a local coding ag
    - Evaluates blast-radius risk signals (security/auth, DB schema/migrations, production infra, open Jira blockers, low context) and recommends an execution strategy plus concrete sub-tasks.
 5. **`decompose-issue-tasks`** (`issueKey: string`)
    - Creates linked Jira follow-up tasks from the Pre-Flight Risk engine's breakdown so high-risk tickets ship in smaller, reviewable PRs.
-6. **`register-agent-session`** (`issueKey: string`, `agentName: string`, `branchName: string`, `planSummary?: string`)
+6. **`register-agent-session`** (`issueKey: string`, `agentName: string`, `branchName: string`, `planSummary?: string`, `sessionId?: string`, `eventId?: string`)
    - Registers your local coding session on Jira Issue Panel, Mission Control, and Confluence Byline, and automatically transitions Jira to **In Progress**.
-7. **`post-agent-progress`** (`issueKey: string`, `stage: "planning" | "coding" | "testing" | "pr-ready" | "blocked"`, `summary: string`, `prUrl?: string`, `testResults?: string`, `addComment?: boolean`)
+7. **`post-agent-progress`** (`issueKey: string`, `stage: "planning" | "coding" | "testing" | "pr-ready" | "blocked" | "clear"`, `summary: string`, `prUrl?: string`, `testResults?: string`, `addComment?: boolean`, `sessionId?: string`, `eventId?: string`, `expectedRevision?: string`)
    - Updates stage, evaluates the **Ship Confidence Verification Gate**, auto-transitions verified PRs to **In Review**, and posts an ADF **Velageist Ship Report** comment.
-8. **`get-team-agent-activity`** (`projectKey?: string`)
+8. **`get-team-agent-activity`** (`projectKey?: string`, `issueKey?: string`, `sessionId?: string`)
    - Lists active and recent Velageist agent sessions, branches, verification status, and PR links across the project.
 9. **`audit-project-readiness`** (`projectKey?: string`)
    - Audits average Context Readiness Score, agent-ready vs under-specified tickets, and **Verified Ship Rate (%)** across the project.
@@ -44,3 +44,8 @@ Use this skill whenever a developer dispatches a Jira issue to a local coding ag
 3. **Isolate & transition**: Start work in an isolated Git worktree (`chat/<issueKey>-<slug>`) and call `register-agent-session` so Jira automatically transitions to **In Progress**.
 4. **Verify with real evidence**: Run unit tests, typecheck, and linter locally and capture exact output.
 5. **Report PR readiness**: Call `post-agent-progress` with `stage: "pr-ready"`, exact `testResults`, `prUrl`, and `addComment: true`. Text remains self-reported. Submit signed CI evidence through the bridge as a separate update for strict verification. A policy bypass never counts as verified.
+
+
+## Parallel workers
+
+Register each launch with a stable sessionId and a fresh eventId. Read the current revision via get-team-agent-activity with issueKey and sessionId. Include that revision as expectedRevision plus a new eventId on each progress call. Retry an unchanged request with the same eventId. If the result is UNCERTAIN, reconcile Jira and the session before another write. Only use stage "clear" for an explicitly requested cleanup of the selected session. Never infer a worker from the first row.

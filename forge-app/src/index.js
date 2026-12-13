@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { issueSessions, mutateSession, recentSessions, sessionView } from './sessions';
 import Resolver from '@forge/resolver';
 import { kvs } from '@forge/kvs';
 import { extractAdfText } from './adf';
@@ -17,7 +18,6 @@ import {
 import {
   buildVelageistPrompt,
   computeReadiness,
-  currentSession,
   isCommit,
   DEFAULT_WORKFLOW_POLICY,
   evaluateShipConfidence,
@@ -34,13 +34,8 @@ const missionResolver = new Resolver();
 const bylineResolver = new Resolver();
 
 const BRIDGE_TOKEN_SECRET_KEY = 'velageist-bridge-token';
-const ALL_SESSIONS_INDEX_KEY = 'velageist-sessions-index';
 const WORKFLOW_POLICY_KEY = 'velageist-workflow-policy';
 const TRIGGER_FEED_KEY = 'velageist-trigger-feed';
-
-function sessionKey(issueKey) {
-  return `velageist-session:${String(issueKey).trim().toUpperCase()}`;
-}
 
 function coachedKey(issueKey) {
   return `velageist-coached:${String(issueKey).trim().toUpperCase()}`;
@@ -61,39 +56,6 @@ async function recordTriggerEvent(entry) {
   const feed = (await kvs.get(TRIGGER_FEED_KEY)) || [];
   const next = [entry, ...feed].slice(0, 25);
   await kvs.set(TRIGGER_FEED_KEY, next);
-  return next;
-}
-
-async function upsertSessionIndex(session) {
-  const index = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const filtered = index.filter((entry) => entry.issueKey !== session.issueKey);
-  const next = [
-    {
-      issueKey: session.issueKey,
-      projectKey: session.projectKey || projectKeyFromIssue(session.issueKey),
-      agentName: session.agentName,
-      branchName: session.branchName,
-      stage: session.stage,
-      summary: session.summary,
-      prUrl: session.prUrl || '',
-      testResults: session.testResults || '',
-      headCommit: session.headCommit || '',
-      confidence: session.confidence || null,
-      transitionedTo: session.transitionedTo || '',
-      updatedAt: session.updatedAt,
-    },
-    ...filtered,
-  ].slice(0, 50);
-
-  await kvs.set(ALL_SESSIONS_INDEX_KEY, next);
-  return next;
-}
-
-async function removeFromSessionIndex(issueKey) {
-  const normalized = String(issueKey).trim().toUpperCase();
-  const index = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const next = index.filter((entry) => entry.issueKey !== normalized);
-  await kvs.set(ALL_SESSIONS_INDEX_KEY, next);
   return next;
 }
 
@@ -125,18 +87,18 @@ export async function getIssueContextBundle(payload, options = {}) {
   }
 
   const policy = await getWorkflowPolicy();
-  const [rawIssue, activeSession] = await Promise.all([
+  const [rawIssue, sessions] = await Promise.all([
     fetchIssueDetails(issueKey, {
       useAppAuth: Boolean(options.useAppAuth),
       discoverConfluence: policy.discoverConfluenceSpecs,
     }),
-    kvs.get(sessionKey(issueKey)),
+    issueSessions(issueKey),
   ]);
 
   const issue = stripRawAdf(rawIssue);
   return {
     issue,
-    activeSession: currentSession(activeSession) || null,
+    ...sessionView(sessions),
     policy,
     velageistDispatchPrompt: buildVelageistPrompt(issue),
   };
@@ -159,8 +121,7 @@ export async function searchProjectIssues(payload, options = {}) {
     useAppAuth: Boolean(options.useAppAuth),
   });
 
-  const sessionIndex = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const sessionByKey = new Map(sessionIndex.map((s) => [s.issueKey, currentSession(s)]));
+  const sessionIndex = await recentSessions();
 
   const allIssues = (data.issues || []).map((raw) => {
     const fields = raw.fields || {};
@@ -189,7 +150,7 @@ export async function searchProjectIssues(payload, options = {}) {
     return {
       ...issueWithReadiness,
       risk: analyzeIssueRisk(issueWithReadiness),
-      activeSession: sessionByKey.get(raw.key) || null,
+      ...sessionView(sessionIndex.filter((s) => s.issueKey === raw.key)),
     };
   });
 
@@ -238,13 +199,11 @@ export async function enrichIssueSpec(payload, options = {}) {
 }
 
 // --- 4. MCP / Rovo Tool: register-agent-session ---
-export async function registerAgentSession(payload, options = {}) {
-  const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
-  if (!issueKey) {
-    return { error: 'issueKey is required' };
-  }
+export function registerAgentSession(payload, options = {}) {
+  return mutateSession('register', payload, (issue) => startSession(issue, payload, options));
+}
 
-  const normalizedKey = String(issueKey).trim().toUpperCase();
+async function startSession(normalizedKey, payload, options) {
   const policy = await getWorkflowPolicy();
   const now = new Date().toISOString();
 
@@ -282,22 +241,23 @@ export async function registerAgentSession(payload, options = {}) {
     ],
   };
 
-  await kvs.set(sessionKey(normalizedKey), session);
-  await upsertSessionIndex(session);
   return { ok: true, session, transition: transitionResult };
 }
 
 // --- 5. MCP / Rovo Tool: post-agent-progress ---
-export async function postAgentProgress(payload, options = {}) {
-  const issueKey = payload?.issueKey || payload?.context?.jira?.issueKey;
-  if (!issueKey) {
-    return { error: 'issueKey is required' };
-  }
+export function postAgentProgress(payload, options = {}) {
+  if (payload?.stage === 'clear') return clearAgentSession(payload);
+  return mutateSession('progress', payload, (issue, previous) => progress(issue, previous, payload, options));
+}
 
-  const normalizedKey = String(issueKey).trim().toUpperCase();
+export function clearAgentSession(payload) {
+  return mutateSession('clear', payload);
+}
+
+async function progress(normalizedKey, previous, payload, options) {
   const policy = await getWorkflowPolicy();
   const now = new Date().toISOString();
-  const existing = (await kvs.get(sessionKey(normalizedKey))) || {
+  const existing = previous || {
     issueKey: normalizedKey,
     projectKey: projectKeyFromIssue(normalizedKey),
     agentName: payload.agentName || 'Velageist ACP Agent',
@@ -371,9 +331,6 @@ export async function postAgentProgress(payload, options = {}) {
     ],
   };
 
-  await kvs.set(sessionKey(normalizedKey), updated);
-  await upsertSessionIndex(updated);
-
   let commentPosted = false;
   if (payload.addComment) {
     commentPosted = await postShipReportComment(
@@ -405,8 +362,10 @@ export async function postAgentProgress(payload, options = {}) {
 // --- 6. MCP / Rovo Tool: get-team-agent-activity ---
 export async function getTeamAgentActivity(payload) {
   const projectKey = payload?.projectKey ? String(payload.projectKey).trim().toUpperCase() : '';
-  const all = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const sessions = (projectKey ? all.filter((s) => s.projectKey === projectKey) : all).map((s) => currentSession(s));
+  const key = String(payload?.issueKey || '').trim().toUpperCase();
+  const all = key ? await issueSessions(key) : await recentSessions();
+  const sessions = all.filter((s) => (!projectKey || s.projectKey === projectKey) &&
+    (!payload?.sessionId || s.sessionId === payload.sessionId));
   return {
     projectKey: projectKey || 'ALL',
     count: sessions.length,
@@ -602,6 +561,8 @@ panelResolver.define('dispatchFromPanel', async ({ payload, context }) => {
   const issueKey = context?.extension?.issue?.key;
   return registerAgentSession({
     issueKey,
+    sessionId: payload?.sessionId,
+    eventId: payload?.eventId,
     agentName: payload?.agentName || 'Velageist Multi-Agent Workspace',
     branchName: payload?.branchName,
     planSummary: payload?.planSummary || 'Dispatched from Jira Issue Panel',
@@ -622,6 +583,9 @@ panelResolver.define('updateStageFromPanel', async ({ payload, context }) => {
   const issueKey = context?.extension?.issue?.key;
   return postAgentProgress({
     issueKey,
+    sessionId: payload?.sessionId,
+    eventId: payload?.eventId,
+    expectedRevision: payload?.expectedRevision,
     stage: payload?.stage || 'coding',
     summary: payload?.summary || 'Status updated from Jira panel',
     testResults: payload?.testResults,
@@ -629,14 +593,8 @@ panelResolver.define('updateStageFromPanel', async ({ payload, context }) => {
   });
 });
 
-panelResolver.define('clearSession', async ({ context }) => {
-  const issueKey = context?.extension?.issue?.key;
-  if (issueKey) {
-    await kvs.delete(sessionKey(issueKey));
-    await removeFromSessionIndex(issueKey);
-  }
-  return { ok: true };
-});
+panelResolver.define('clearSession', ({ payload, context }) =>
+  clearAgentSession({ ...payload, issueKey: context?.extension?.issue?.key }));
 
 // --- Mission Control Project Page Resolver ---
 missionResolver.define('getMissionData', async ({ context }) => {
@@ -689,13 +647,7 @@ missionResolver.define('enrichProjectIssue', async ({ payload }) => {
   return enrichIssueSpec({ issueKey: payload.issueKey });
 });
 
-missionResolver.define('clearProjectSession', async ({ payload }) => {
-  if (payload?.issueKey) {
-    await kvs.delete(sessionKey(payload.issueKey));
-    await removeFromSessionIndex(payload.issueKey);
-  }
-  return { ok: true };
-});
+missionResolver.define('clearProjectSession', ({ payload }) => clearAgentSession(payload));
 
 // --- Confluence Content Byline Resolver (Bi-Directional Confluence -> Jira Bridge) ---
 bylineResolver.define('getBylineData', async ({ context }) => {
@@ -721,9 +673,9 @@ bylineResolver.define('getBylineData', async ({ context }) => {
   const linkedTickets = [];
   for (const key of keys) {
     try {
-      const [details, activeSession] = await Promise.all([
+      const [details, sessions] = await Promise.all([
         fetchIssueDetails(key, { useAppAuth: false, discoverConfluence: false }),
-        kvs.get(sessionKey(key)),
+        issueSessions(key),
       ]);
       linkedTickets.push({
         issueKey: details.issueKey,
@@ -732,7 +684,7 @@ bylineResolver.define('getBylineData', async ({ context }) => {
         readinessScore: details.readiness.score,
         readinessLevel: details.readiness.level,
         riskLevel: details.risk.riskLevel,
-        activeSession: currentSession(activeSession) || null,
+        ...sessionView(sessions),
       });
     } catch {
       // Skip keys that don't exist or aren't accessible to the viewer.
@@ -789,6 +741,11 @@ function readHeader(headers, name) {
   return '';
 }
 
+function sessionResponse(result) {
+  const status = result.ok ? 200 : result.code === 'INVALID' ? 400 : 409;
+  return jsonResponse(status, result);
+}
+
 export async function bridgeHandler(request) {
   if (request?.method === 'OPTIONS') {
     return jsonResponse(204, {});
@@ -824,6 +781,7 @@ export async function bridgeHandler(request) {
             'autonomous-jira-triggers',
             'auto-transitions',
             'ship-confidence-gate',
+            'parallel-sessions-v1',
           ],
           timestamp: new Date().toISOString(),
         });
@@ -844,10 +802,13 @@ export async function bridgeHandler(request) {
         return jsonResponse(200, await decomposeIssueTasks(body, { useAppAuth: true }));
 
       case 'registerSession':
-        return jsonResponse(200, await registerAgentSession(body, { useAppAuth: true }));
+        return sessionResponse(await registerAgentSession(body, { useAppAuth: true }));
 
       case 'postProgress':
-        return jsonResponse(200, await postAgentProgress(body, { useAppAuth: true }));
+        return sessionResponse(await postAgentProgress(body, { useAppAuth: true }));
+
+      case 'clearSession':
+        return sessionResponse(await clearAgentSession(body));
 
       case 'listSessions':
         return jsonResponse(200, await getTeamAgentActivity(body));

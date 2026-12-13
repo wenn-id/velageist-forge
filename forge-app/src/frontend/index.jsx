@@ -72,6 +72,7 @@ const ARTIFACT_KIND_LABEL = {
 };
 
 const App = () => {
+  const [selectedId, setSelectedId] = useState(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [graph, setGraph] = useState(null);
@@ -122,10 +123,14 @@ const App = () => {
     setNotice(null);
     try {
       const res = await invoke('dispatchFromPanel', {
+        sessionId: crypto.randomUUID(),
+        eventId: crypto.randomUUID(),
         agentName: 'Velageist Multi-Agent Workspace',
         branchName: data.issue.suggestedBranchName,
         planSummary: `Ready for isolated worktree execution on ${data.issue.issueKey}`,
       });
+      if (res?.error) return setNotice(res.error);
+      if (res?.session) setSelectedId(res.session.sessionId);
       if (res?.transition?.transitioned) {
         setNotice(`Dispatched and moved Jira status to "${res.transition.toStatus}".`);
       } else {
@@ -181,10 +186,13 @@ const App = () => {
     setNotice(null);
     try {
       const res = await invoke('updateStageFromPanel', {
+        ...sessionEvent(),
         stage,
         summary,
         addComment: stage === 'pr-ready',
       });
+      if (res?.error) return setNotice(res.error);
+      if (res?.session) setSelectedId(res.session.sessionId);
       if (res?.transition?.transitioned) {
         setNotice(`Updated stage to ${stage} and moved Jira status to "${res.transition.toStatus}".`);
       } else if (res?.confidence && !res.confidence.verified && stage === 'pr-ready') {
@@ -200,7 +208,8 @@ const App = () => {
     setBusy(true);
     setNotice(null);
     try {
-      await invoke('clearSession');
+      const res = await invoke('clearSession', sessionEvent());
+      if (res?.error) setNotice(res.error);
       await loadData();
     } finally {
       setBusy(false);
@@ -222,7 +231,11 @@ const App = () => {
   const issue = data?.issue;
   const readiness = issue?.readiness;
   const risk = issue?.risk;
-  const session = data?.activeSession;
+  const sessions = data?.sessions || [];
+  const session = sessions.find((s) => s.sessionId === selectedId) || sessions[0];
+  const sessionEvent = () => ({
+    sessionId: session.sessionId, expectedRevision: session.revision, eventId: crypto.randomUUID(),
+  });
   const confluenceDocs = issue?.confluenceDocs || [];
   const dispatchPayload = JSON.stringify(
     {
@@ -320,6 +333,17 @@ const App = () => {
               </Box>
             ) : null}
 
+            {sessions.length > 1 ? (
+              <Stack space="space.050">
+                <Text><Strong>Select a session</Strong></Text>
+                {sessions.map((s) => (
+                  <Button key={s.sessionId} isDisabled={busy || s.sessionId === session.sessionId}
+                    onClick={() => setSelectedId(s.sessionId)}>
+                    {s.agentName} · {s.branchName} · {s.sessionId}
+                  </Button>
+                ))}
+              </Stack>
+            ) : null}
             {session ? (
               <SectionMessage
                 appearance={
@@ -327,7 +351,7 @@ const App = () => {
                     ? 'warning'
                     : 'information'
                 }
-                title={`Active Agent: ${session.agentName}`}
+                title={`Active Agent: ${session.agentName} · ${session.sessionId}`}
               >
                 <Stack space="space.100">
                   <Inline space="space.100" alignBlock="center">
@@ -392,7 +416,7 @@ const App = () => {
 
             <Inline space="space.100">
               <Button appearance="primary" onClick={handleDispatch} isDisabled={busy}>
-                {session ? 'Re-dispatch to Velageist' : 'Dispatch to Velageist'}
+                {session ? 'Start Another Session' : 'Dispatch to Velageist'}
               </Button>
               {session && session.stage !== 'testing' && session.stage !== 'pr-ready' ? (
                 <Button
