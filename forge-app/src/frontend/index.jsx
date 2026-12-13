@@ -43,6 +43,7 @@ const RISK_APPEARANCE = {
 const CONFIDENCE_APPEARANCE = {
   verified: 'success',
   unverified: 'removed',
+  'policy-bypass': 'moved',
   blocked: 'removed',
   'in-progress': 'inprogress',
 };
@@ -175,14 +176,13 @@ const App = () => {
     }
   };
 
-  const handleQuickStage = async (stage, summary, testResults) => {
+  const handleQuickStage = async (stage, summary) => {
     setBusy(true);
     setNotice(null);
     try {
       const res = await invoke('updateStageFromPanel', {
         stage,
         summary,
-        testResults,
         addComment: stage === 'pr-ready',
       });
       if (res?.transition?.transitioned) {
@@ -358,11 +358,12 @@ const App = () => {
                   {session.summary ? <Text>Latest: {session.summary}</Text> : null}
                   {session.testResults ? (
                     <Text>
-                      <Strong>Verification Evidence:</Strong> {session.testResults}
+                      <Strong>Reported output:</Strong> {session.testResults}
                     </Text>
-                  ) : session.confidence?.status === 'unverified' ? (
+                  ) : null}
+                  {session.confidence ? (
                     <Text>
-                      <Strong>Confidence Warning:</Strong> {session.confidence.reason}
+                      <Strong>Ship decision:</Strong> {session.confidence.reason}
                     </Text>
                   ) : null}
                   {session.prUrl ? <Link href={session.prUrl}>Open Pull Request</Link> : null}
@@ -373,7 +374,7 @@ const App = () => {
                       </Text>
                       {session.history.slice(-4).map((h, idx) => (
                         <Text key={`${h.at}-${idx}`}>
-                          [{h.stage}] {h.summary}
+                          [{h.stage}] {h.summary} {h.confidence?.reason}
                         </Text>
                       ))}
                     </Stack>
@@ -406,15 +407,11 @@ const App = () => {
                 <Button
                   appearance="subtle"
                   onClick={() =>
-                    handleQuickStage(
-                      'pr-ready',
-                      'Verified and marked PR ready from Jira panel',
-                      session.testResults || 'Manual panel verification confirmed (0 fail)'
-                    )
+                    handleQuickStage('pr-ready', 'PR readiness requested from Jira panel')
                   }
                   isDisabled={busy}
                 >
-                  Verify &amp; Ship PR
+                  Mark PR Ready
                 </Button>
               ) : null}
               {session ? (

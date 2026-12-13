@@ -28,12 +28,12 @@ export function buildAdfShipReportComment({
   confidenceReason,
   transitionedTo,
 }) {
-  const badgeText =
-    confidenceStatus === 'verified'
-      ? 'VERIFIED'
-      : confidenceStatus === 'unverified'
-        ? 'UNVERIFIED — MISSING TEST EVIDENCE'
-        : 'IN PROGRESS';
+  const badgeText = {
+    verified: 'VERIFIED',
+    unverified: 'UNVERIFIED',
+    'policy-bypass': 'POLICY BYPASS (UNVERIFIED)',
+    blocked: 'BLOCKED',
+  }[confidenceStatus] || 'IN PROGRESS';
 
   const content = [
     {
@@ -69,9 +69,10 @@ export function buildAdfShipReportComment({
     content.push({
       type: 'codeBlock',
       attrs: { language: 'text' },
-      content: [{ type: 'text', text: `Verification Output:\n${testResults}` }],
+      content: [{ type: 'text', text: `Reported output:\n${testResults}` }],
     });
-  } else if (confidenceReason) {
+  }
+  if (confidenceReason) {
     content.push({
       type: 'paragraph',
       content: [

@@ -1,3 +1,5 @@
+import { createPublicKey, verify } from 'node:crypto';
+
 /**
  * Pure 6-dimension Context Readiness & Ship Confidence evaluation engine.
  */
@@ -84,70 +86,96 @@ export function computeReadiness(issue) {
   return { score, level, checks, missing };
 }
 
-/**
- * Evaluates whether a coding agent's progress report satisfies the Ship Confidence gate.
- */
-export function evaluateShipConfidence({ stage, testResults, prUrl, policy = DEFAULT_WORKFLOW_POLICY }) {
-  const normalizedStage = String(stage || 'coding').toLowerCase();
-  const evidence = String(testResults || '').trim();
-  const hasFailureKeyword = /\b(fail|failed|error|errors:\s*[1-9]|0\s+pass)\b/i.test(evidence) &&
-    !/\b0\s+fail|\b0\s+error/i.test(evidence);
-  const hasPassSignal = /\b(pass|passed|ok|0\s+errors?|0\s+fail|success|lint\s+clean)\b/i.test(evidence);
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-  if (normalizedStage === 'blocked') {
-    return {
-      status: 'blocked',
-      verified: false,
-      reason: 'Agent reported a blocker requiring human input.',
-    };
+export function isCommit(value) {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+// The signer attests the complete required suite. Reject additions that could
+// contradict the signed counts (for example, an extra failed check).
+export function evidenceBytes(issueKey, branchName, evidence) {
+  const { version, source, runId, commit, completedAt, conclusion, total, passed, failed, skipped } = evidence;
+  return Buffer.from(JSON.stringify([
+    'velageist.ship', version, issueKey, branchName, source, runId, commit,
+    completedAt, conclusion, total, passed, failed, skipped,
+  ]));
+}
+
+function validateCi({ issueKey, branchName, headCommit, evidence: e, now, publicKey }) {
+  if (!isCommit(headCommit) || e.commit !== headCommit || !issueKey || !branchName) {
+    return 'CI commit does not match an established session head.';
   }
-
-  if (normalizedStage !== 'pr-ready') {
-    return {
-      status: 'in-progress',
-      verified: false,
-      reason: `Session currently in ${normalizedStage} stage.`,
-    };
+  if (e.version !== 1 || Object.keys(e).length !== 11 ||
+      typeof e.runId !== 'string' || !/^[a-zA-Z0-9._:/-]{1,160}$/.test(e.runId)) {
+    return 'Invalid CI evidence version, fields or run reference.';
   }
-
-  if (!policy.requireVerificationForShip) {
-    return {
-      status: 'verified',
-      verified: true,
-      reason: 'Verification gate disabled by project policy.',
-    };
+  if (typeof e.completedAt !== 'string') return 'Missing CI completion time.';
+  const end = Date.parse(e.completedAt);
+  if (!Number.isFinite(end) || new Date(end).toISOString() !== e.completedAt ||
+      end > now || now - end > MAX_AGE_MS) {
+    return 'CI completion time must be within the last 24 hours.';
   }
-
-  if (!evidence) {
-    return {
-      status: 'unverified',
-      verified: false,
-      reason: 'Marked PR Ready without test/typecheck verification evidence.',
-    };
+  if (e.conclusion !== 'success' || !Number.isSafeInteger(e.total) || e.total < 1 ||
+      e.passed !== e.total || e.failed !== 0 || e.skipped !== 0) {
+    return 'All required checks must pass with no failures or skips.';
   }
-
-  if (hasFailureKeyword) {
-    return {
-      status: 'unverified',
-      verified: false,
-      reason: 'Verification output indicates test or build failures.',
-    };
+  if (!publicKey) return 'CI verification key is not configured.';
+  try {
+    const key = createPublicKey(publicKey);
+    if (key.asymmetricKeyType === 'ed25519' && typeof e.signature === 'string' &&
+        /^[A-Za-z0-9+/]{86}==$/.test(e.signature) &&
+        verify(null, evidenceBytes(issueKey, branchName, e), key, Buffer.from(e.signature, 'base64'))) {
+      return null;
+    }
+  } catch {
+    // Invalid configuration and malformed signatures both fail closed.
   }
+  return 'CI signature could not be verified for this issue and branch.';
+}
 
-  if (!hasPassSignal && evidence.length < 12) {
-    return {
-      status: 'unverified',
-      verified: false,
-      reason: 'Verification output is too brief to confirm tests passed.',
-    };
+export function evaluateShipConfidence({
+  stage, testResults, evidence, issueKey, branchName, headCommit,
+  policy = DEFAULT_WORKFLOW_POLICY, now = Date.now(), publicKey,
+}) {
+  const result = (status, source, reason) => ({
+    status, source, reason, verified: status === 'verified',
+  });
+  if (stage === 'blocked') return result('blocked', 'none', 'Agent reported a blocker.');
+  if (stage !== 'pr-ready') return result('in-progress', 'none', 'Awaiting PR readiness.');
+  if (policy.requireVerificationForShip === false) {
+    return result('policy-bypass', 'policy', 'Policy allows review without verification.');
   }
-
+  const reject = (source, reason) => result('unverified', source, reason);
+  if (testResults) {
+    return reject('self-report', 'Text output cannot verify a run. Submit signed CI evidence separately.');
+  }
+  if (!evidence) return reject('none', 'Missing CI evidence for this update.');
+  if (evidence.source === 'local') return reject('local', 'Local results need CI confirmation.');
+  if (evidence.source !== 'ci') return reject('self-report', 'Unrecognized or self-reported result.');
+  const error = validateCi({ issueKey, branchName, headCommit, evidence, now, publicKey });
+  if (error) return reject('ci-claim', error);
   return {
-    status: 'verified',
-    verified: true,
-    reason: prUrl
-      ? 'Tests verified and PR link attached.'
-      : 'Tests verified locally (add PR URL when opened).',
+    ...result('verified', 'ci', `CI ${evidence.runId} passed ${evidence.total} checks on ${headCommit.slice(0, 12)}.`),
+    commit: headCommit,
+    runId: evidence.runId,
+    completedAt: evidence.completedAt,
+    total: evidence.total,
+  };
+}
+
+// Recheck persisted claims on read so legacy approvals and expired runs
+// cannot appear as current verified work in the panel or project metrics.
+export function currentSession(session, now = Date.now()) {
+  const c = session?.confidence;
+  if (!c?.verified) return session;
+  const age = now - Date.parse(c.completedAt);
+  if (c.source === 'ci' && isCommit(c.commit) && c.commit === session.headCommit &&
+      age >= 0 && age <= MAX_AGE_MS) return session;
+  return {
+    ...session,
+    confidence: { status: 'unverified', verified: false, source: 'none',
+      reason: 'Previous verification expired or lacks commit-specific CI evidence.' },
   };
 }
 
@@ -229,7 +257,7 @@ export function buildVelageistPrompt(issue) {
     );
   }
   lines.push(
-    `\nWorkflow (velageist-atlassian-bridge):\n1. Review the requirements and matched Confluence specs before editing.\n2. Implement cleanly on isolated branch ${issue.suggestedBranchName}.\n3. Run unit tests, typecheck, and linter and capture exact verification output.\n4. Report stage "pr-ready", verification evidence, and PR URL via post-agent-progress.`
+    `\nWorkflow (velageist-atlassian-bridge):\n1. Review the requirements and matched Confluence specs before editing.\n2. Implement cleanly on isolated branch ${issue.suggestedBranchName}.\n3. Run unit tests, typecheck, and linter and capture exact verification output.\n4. Report PR readiness and URL via post-agent-progress. Text is self-reported. Signed CI evidence must arrive through the bridge.`
   );
   return lines.join('\n');
 }

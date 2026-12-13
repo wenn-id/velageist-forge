@@ -1,3 +1,5 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { registerHooks } from 'node:module';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -20,6 +22,8 @@ import {
   buildVelageistPrompt,
   computeReadiness,
   DEFAULT_WORKFLOW_POLICY,
+  currentSession,
+  evidenceBytes,
   evaluateShipConfidence,
   selectTransitionTarget,
   slugifyBranch,
@@ -63,33 +67,6 @@ describe('Velageist Forge v3 — Context Readiness Engine', () => {
     assert.equal(sparse.score, 0);
     assert.equal(sparse.level, 'needs-context');
     assert.equal(sparse.missing.length, 6);
-  });
-
-  test('evaluateShipConfidence enforces verification evidence on pr-ready', () => {
-    const missingEvidence = evaluateShipConfidence({
-      stage: 'pr-ready',
-      testResults: '',
-      policy: DEFAULT_WORKFLOW_POLICY,
-    });
-    assert.equal(missingEvidence.status, 'unverified');
-    assert.equal(missingEvidence.verified, false);
-
-    const failingTests = evaluateShipConfidence({
-      stage: 'pr-ready',
-      testResults: '3 passed, 2 failed',
-      policy: DEFAULT_WORKFLOW_POLICY,
-    });
-    assert.equal(failingTests.status, 'unverified');
-    assert.equal(failingTests.verified, false);
-
-    const verified = evaluateShipConfidence({
-      stage: 'pr-ready',
-      testResults: 'npm test: 10 pass, 0 fail | forge lint: 0 errors',
-      prUrl: 'https://github.com/wenn-id/velageist-forge/pull/1',
-      policy: DEFAULT_WORKFLOW_POLICY,
-    });
-    assert.equal(verified.status, 'verified');
-    assert.equal(verified.verified, true);
   });
 
   test('selectTransitionTarget matches workflow names and falls back to status category', () => {
@@ -410,5 +387,167 @@ describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
       { id: 'p10', title: 'API Architecture', status: 'CURRENT', url: 'https://x/p10' },
     ]);
     assert.deepEqual(normalizeConfluenceGraphData(null), []);
+  });
+});
+
+describe('Ship Confidence v1', () => {
+  const { privateKey, publicKey: key } = generateKeyPairSync('ed25519');
+  const publicKey = key.export({ format: 'pem', type: 'spki' });
+  const issueKey = 'DEMO-1';
+  const branchName = 'demo';
+  const headCommit = 'a'.repeat(40);
+  const now = Date.now();
+  const stage = 'pr-ready';
+  const base = { stage, issueKey, branchName, headCommit, now, publicKey };
+  function signed(fields = {}) {
+    const result = {
+      version: 1, source: 'ci', runId: 'demo/7', commit: headCommit,
+      completedAt: new Date(now).toISOString(), conclusion: 'success',
+      total: 3, passed: 3, failed: 0, skipped: 0, ...fields,
+    };
+    const signature = sign(null, evidenceBytes(issueKey, branchName, result), privateKey);
+    return { ...result, signature: signature.toString('base64') };
+  }
+  const evidence = signed();
+  const failures = [
+    ['empty', {}],
+    ['ambiguous text', { testResults: 'a long ambiguous description' }],
+    ['mixed text', { testResults: '0 failed, 1 error' }],
+    ['negated', { testResults: 'not ok' }],
+    ['self-report', { testResults: '10 pass, 0 fail', prUrl: 'https://example.org/pull/1' }],
+    ['local', { evidence: signed({ source: 'local' }) }],
+    ['unknown source', { evidence: signed({ source: 'other' }) }],
+    ['unknown version', { evidence: signed({ version: 2 }) }],
+    ['empty run', { evidence: signed({ runId: '' }) }],
+    ['zero tests', { evidence: signed({ total: 0, passed: 0 }) }],
+    ['failed', { evidence: signed({ conclusion: 'failure' }) }],
+    ['mixed', { evidence: signed({ failed: 1 }) }],
+    ['missing pass', { evidence: signed({ passed: 2 }) }],
+    ['skipped', { evidence: signed({ skipped: 1 }) }],
+    ['unknown check', { evidence: { ...evidence, errors: 1 } }],
+    ['stale', { evidence: signed({ completedAt: new Date(now - 86400001).toISOString() }) }],
+    ['future', { evidence: signed({ completedAt: new Date(now + 86400000).toISOString() }) }],
+    ['invalid timestamp', { evidence: signed({ completedAt: 'yesterday' }) }],
+    ['wrong head', { evidence: signed({ commit: 'b'.repeat(40) }) }],
+    ['wrong branch', { evidence, branchName: 'other' }],
+    ['tampered', { evidence: { ...evidence, runId: 'demo/8' } }],
+    ['unsigned', { evidence: { ...evidence, signature: '' } }],
+    ['contradictory report', { evidence, testResults: 'failed' }],
+    ['blocked', { stage: 'blocked', evidence }],
+  ];
+
+  for (const [name, input] of failures) {
+    test(name, () => {
+      const result = evaluateShipConfidence({ ...base, ...input });
+      assert.equal(result.verified, false);
+      assert.equal(result.status, input.stage === 'blocked' ? 'blocked' : 'unverified');
+      assert.ok(result.reason);
+    });
+  }
+
+  test('trusted signer, matching scope and live head are all required', () => {
+    const input = { ...base, evidence };
+    const confidence = evaluateShipConfidence(input);
+    assert.equal(confidence.verified, true);
+    assert.equal(confidence.source, 'ci');
+    for (const change of [{ publicKey: '' }, { publicKey: 'bad' }, { issueKey: 'DEMO-2' },
+      { branchName: 'other' }, { headCommit: '' }]) {
+      assert.equal(evaluateShipConfidence({ ...input, ...change }).verified, false);
+    }
+    const session = { headCommit, confidence };
+    assert.equal(currentSession(session, now + 86400000).confidence.verified, true);
+    assert.equal(currentSession(session, now + 86400001).confidence.verified, false);
+    assert.equal(currentSession({ confidence: { verified: true } }).confidence.verified, false);
+    assert.equal(evaluateShipConfidence({ ...base, evidence: { source: 'local' } }).source, 'local');
+  });
+
+  test('policy bypass remains visible even with text output', () => {
+    const policy = { requireVerificationForShip: false };
+    const result = evaluateShipConfidence({ stage, policy });
+    assert.equal(result.status, 'policy-bypass');
+    assert.equal(result.verified, false);
+    assert.equal(evaluateShipConfidence({ stage: 'blocked', policy }).status, 'blocked');
+    const text = extractAdfText(buildAdfShipReportComment({
+      stage, agentName: 'Demo', branchName, confidenceStatus: result.status,
+      confidenceReason: result.reason, testResults: 'text',
+    }));
+    assert.match(text, /POLICY BYPASS/);
+    assert.ok(text.includes(result.reason));
+  });
+
+  test('real progress handler: strict rejects 0, eligible 1, opt-outs 0, bypass 1', async (t) => {
+    // Replace only external boundaries. Load the actual registration, storage
+    // index, policy and transition paths from the Forge entry point.
+    const stubs = {
+      '@forge/resolver': 'export default class Resolver { define(){} getDefinitions(){} }',
+      '@forge/kvs': 'export const kvs = new Map()',
+      './confluence-client': 'export function fetchConfluencePage(){}',
+      './teamwork-graph': 'export let fetchConfluenceLinkedGraph, fetchTeamworkGraphContext',
+      './jira-client': [
+        'export let attachRemoteLinkToJira, createLinkedChildTasks, enrichJiraIssueSpec,',
+        ' fetchIssueDetails, postContextCoachComment, postShipReportComment,',
+        ' searchJiraIssuesViaJql, updateReadinessLabels;',
+        'export const calls = [];',
+        'export function transitionJiraIssue(key, intent) { calls.push([key, intent]);',
+        'return { transitioned: true, toStatus: "In Review" }; }',
+      ].join(''),
+    };
+    const hooks = registerHooks({
+      resolve(name, context, next) {
+        if (Object.hasOwn(stubs, name)) {
+          return { url: 'data:text/javascript,' + encodeURIComponent(stubs[name]), shortCircuit: true };
+        }
+        if (context.parentURL?.endsWith('/src/index.js') && name.startsWith('./')) {
+          return next(name + '.js', context);
+        }
+        return next(name, context);
+      },
+    });
+    t.after(() => hooks.deregister());
+    const { registerAgentSession, postAgentProgress, getTeamAgentActivity } = await import('../src/index.js');
+    const { calls } = await import('./jira-client');
+    const { kvs } = await import('@forge/kvs');
+    const oldKey = process.env.VELAGEIST_CI_PUBLIC_KEY;
+    t.after(() => {
+      if (oldKey === undefined) delete process.env.VELAGEIST_CI_PUBLIC_KEY;
+      else process.env.VELAGEIST_CI_PUBLIC_KEY = oldKey;
+    });
+    process.env.VELAGEIST_CI_PUBLIC_KEY = publicKey;
+    const register = () => registerAgentSession({ issueKey, branchName, headCommit, autoTransition: false });
+    const post = (input) => postAgentProgress({ issueKey, stage, ...input });
+    assert.equal((await post({ headCommit, branchName, evidence })).confidence.verified, false);
+    for (const [name, input] of failures) {
+      await register();
+      const result = await post(input);
+      assert.equal(result.confidence.verified, false, name);
+      assert.deepEqual(calls, [], name);
+    }
+    await register();
+    const changed = 'b'.repeat(40);
+    const changedEvidence = signed({ commit: changed });
+    await post({ headCommit: changed, evidence: changedEvidence });
+    await post({ evidence });
+    await post({ stage: 'testing', headCommit: changed });
+    await post({ evidence });
+    assert.deepEqual(calls, []);
+    await post({ stage: 'coding', headCommit, autoTransition: false });
+    const pass = await post({ evidence });
+    assert.deepEqual(calls.splice(0), [[issueKey, 'in-review']]);
+    assert.equal(pass.session.history.at(-1).confidence.runId, evidence.runId);
+    assert.equal((await getTeamAgentActivity({})).sessions[0].confidence.verified, true);
+    assert.equal((await post({})).confidence.verified, false);
+    await post({ evidence, autoTransition: false });
+    kvs.set('velageist-workflow-policy', { ...DEFAULT_WORKFLOW_POLICY, autoTransitionOnPrReady: false });
+    await post({ evidence });
+    assert.deepEqual(calls, []);
+    kvs.set('velageist-workflow-policy', { requireVerificationForShip: false });
+    await post({ stage: 'blocked' });
+    await post({ autoTransition: false });
+    assert.deepEqual(calls, []);
+    const bypass = await post({});
+    assert.equal(bypass.confidence.verified, false);
+    assert.equal(bypass.confidence.status, 'policy-bypass');
+    assert.deepEqual(calls, [[issueKey, 'in-review']]);
+    t.diagnostic(failures.length + ' rejected fixtures: 0 calls. Eligible: 1. Opt-outs: 0. Bypass: 1.');
   });
 });

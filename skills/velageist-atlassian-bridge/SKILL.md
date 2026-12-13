@@ -43,4 +43,4 @@ Use this skill whenever a developer dispatches a Jira issue to a local coding ag
    - If `risk.riskLevel === "high"`, recommend `decompose-issue-tasks` so changes stay small and safe.
 3. **Isolate & transition**: Start work in an isolated Git worktree (`chat/<issueKey>-<slug>`) and call `register-agent-session` so Jira automatically transitions to **In Progress**.
 4. **Verify with real evidence**: Run unit tests, typecheck, and linter locally and capture exact output.
-5. **Pass the Ship Confidence Gate**: Call `post-agent-progress` with `stage: "pr-ready"`, exact `testResults`, `prUrl`, and `addComment: true`.
+5. **Report PR readiness**: Call `post-agent-progress` with `stage: "pr-ready"`, exact `testResults`, `prUrl`, and `addComment: true`. Text remains self-reported. Submit signed CI evidence through the bridge as a separate update for strict verification. A policy bypass never counts as verified.
