@@ -69,6 +69,18 @@ for (const [selected, rows] of [
   assert.equal(invocations.at(-2)[1].sessionId, target);
   assert.equal(invocations.at(-2)[1].expectedRevision, 2);
 }
+for (const [confluenceStatus, hint] of [
+  ['access-required', /space permissions and app consent/],
+  ['not-installed', /site admin/],
+  ['unavailable', /refresh to retry/],
+  ['disabled', /workflow policy/],
+  ['connected', /Create a Confluence page mentioning "DEMO-5"/],
+]) {
+  state = ['', { sessions: [], issue: { issueKey: 'DEMO-5', confluenceStatus } }, false];
+  const content = text(panel());
+  assert.match(content, hint);
+  if (confluenceStatus !== 'connected') assert.doesNotMatch(content, /Create a Confluence page/);
+}
 await import('../src/frontend/mission-control.jsx');
 const mission = nodes(rendered).find((n) => typeof n.type === 'function').type;
 for (const group of [sessions, sessions.slice(1)]) {
@@ -86,3 +98,11 @@ for (const group of [sessions, sessions.slice(1)]) {
     assert.equal(invocations.at(-2)[1].sessionId, row.key.at(-1));
   }
 }
+
+await import('../src/frontend/confluence-byline.jsx');
+const byline = nodes(rendered).find((n) => typeof n.type === 'function').type;
+state = [null, false, null, null, 'Check page access and refresh.'];
+const denied = byline();
+assert.match(text(denied), /Check page access/);
+await nodes(denied).find((n) => n.type === 'Button' && text(n) === 'Refresh').props.onClick();
+assert.equal(invocations.at(-1)[0], 'getBylineData');
