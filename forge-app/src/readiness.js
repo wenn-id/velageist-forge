@@ -15,6 +15,11 @@ export const DEFAULT_WORKFLOW_POLICY = {
   autoCoachLowContext: false,
 };
 
+// Guard output must not change the score that produced it.
+export function isContextLabel(label) {
+  return label !== 'velageist-ready' && label !== 'velageist-needs-context';
+}
+
 export function projectKeyFromIssue(issueKey) {
   const parts = String(issueKey || '').trim().toUpperCase().split('-');
   return parts.length > 1 ? parts[0] : 'GENERAL';
@@ -48,7 +53,7 @@ export function computeReadiness(issue) {
   const hasDocsOrLinks =
     (issue.confluenceDocs?.length || 0) > 0 || (issue.remoteLinks?.length || 0) > 0;
   const hasGraphSignals =
-    (issue.labels?.length || 0) > 0 ||
+    issue.labels?.some(isContextLabel) ||
     (issue.linkedIssues?.length || 0) > 0 ||
     (issue.recentComments?.length || 0) > 0;
   const hasOwnership =
