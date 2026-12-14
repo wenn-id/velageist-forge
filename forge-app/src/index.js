@@ -17,6 +17,8 @@ import {
 import {
   buildVelageistPrompt,
   computeReadiness,
+  currentSession,
+  isCommit,
   DEFAULT_WORKFLOW_POLICY,
   evaluateShipConfidence,
   projectKeyFromIssue,
@@ -75,6 +77,7 @@ async function upsertSessionIndex(session) {
       summary: session.summary,
       prUrl: session.prUrl || '',
       testResults: session.testResults || '',
+      headCommit: session.headCommit || '',
       confidence: session.confidence || null,
       transitionedTo: session.transitionedTo || '',
       updatedAt: session.updatedAt,
@@ -133,7 +136,7 @@ export async function getIssueContextBundle(payload, options = {}) {
   const issue = stripRawAdf(rawIssue);
   return {
     issue,
-    activeSession: activeSession || null,
+    activeSession: currentSession(activeSession) || null,
     policy,
     velageistDispatchPrompt: buildVelageistPrompt(issue),
   };
@@ -157,7 +160,7 @@ export async function searchProjectIssues(payload, options = {}) {
   });
 
   const sessionIndex = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const sessionByKey = new Map(sessionIndex.map((s) => [s.issueKey, s]));
+  const sessionByKey = new Map(sessionIndex.map((s) => [s.issueKey, currentSession(s)]));
 
   const allIssues = (data.issues || []).map((raw) => {
     const fields = raw.fields || {};
@@ -258,6 +261,7 @@ export async function registerAgentSession(payload, options = {}) {
     projectKey: projectKeyFromIssue(normalizedKey),
     agentName: payload.agentName || 'Velageist ACP Agent',
     branchName: payload.branchName || `chat/${normalizedKey.toLowerCase()}`,
+    headCommit: isCommit(payload.headCommit) ? payload.headCommit : '',
     planSummary: payload.planSummary || '',
     stage: 'planning',
     summary: payload.planSummary || 'Agent session registered from Velageist workspace.',
@@ -306,17 +310,30 @@ export async function postAgentProgress(payload, options = {}) {
   const stage = VALID_STAGES.has(requestedStage) ? requestedStage : 'coding';
   const summary = payload.summary || `Updated stage to ${stage}`;
   const prUrl = payload.prUrl !== undefined ? payload.prUrl : existing.prUrl || '';
-  const testResults =
-    payload.testResults !== undefined ? payload.testResults : existing.testResults || '';
+  const testResults = typeof payload.testResults === 'string' ? payload.testResults.trim() : '';
+  const branchName = payload.branchName || existing.branchName;
+  const priorHead = branchName === existing.branchName ? existing.headCommit || '' : '';
+  let headCommit = priorHead;
+  if (payload.headCommit !== undefined && payload.headCommit !== priorHead) {
+    const canSetHead = stage === 'coding' || stage === 'testing';
+    headCommit = canSetHead && isCommit(payload.headCommit) ? payload.headCommit : '';
+  }
 
-  const confidence = evaluateShipConfidence({ stage, testResults, prUrl, policy });
+  // PR-ready cannot establish its own baseline. A changed head needs a
+  // registration or coding/testing update before a signed run can verify.
+  const confidence = evaluateShipConfidence({
+    stage, policy, testResults, evidence: payload.evidence,
+    issueKey: normalizedKey, branchName,
+    headCommit,
+    publicKey: process.env.VELAGEIST_CI_PUBLIC_KEY,
+  });
 
   let transitionResult = { transitioned: false };
   if (
     stage === 'pr-ready' &&
     policy.autoTransitionOnPrReady &&
     payload?.autoTransition !== false &&
-    (!policy.requireVerificationForShip || confidence.verified)
+    (confidence.verified || confidence.status === 'policy-bypass')
   ) {
     transitionResult = await transitionJiraIssue(normalizedKey, 'in-review', {
       useAppAuth: Boolean(options.useAppAuth),
@@ -330,7 +347,8 @@ export async function postAgentProgress(payload, options = {}) {
   const updated = {
     ...existing,
     agentName: payload.agentName || existing.agentName,
-    branchName: payload.branchName || existing.branchName,
+    branchName,
+    headCommit,
     stage,
     summary,
     prUrl,
@@ -344,6 +362,7 @@ export async function postAgentProgress(payload, options = {}) {
       ...(existing.history || []).slice(-11),
       {
         stage,
+        confidence,
         summary: transitionResult.transitioned
           ? `${summary} (Jira -> ${transitionResult.toStatus})`
           : summary,
@@ -387,7 +406,7 @@ export async function postAgentProgress(payload, options = {}) {
 export async function getTeamAgentActivity(payload) {
   const projectKey = payload?.projectKey ? String(payload.projectKey).trim().toUpperCase() : '';
   const all = (await kvs.get(ALL_SESSIONS_INDEX_KEY)) || [];
-  const sessions = projectKey ? all.filter((s) => s.projectKey === projectKey) : all;
+  const sessions = (projectKey ? all.filter((s) => s.projectKey === projectKey) : all).map((s) => currentSession(s));
   return {
     projectKey: projectKey || 'ALL',
     count: sessions.length,
@@ -713,7 +732,7 @@ bylineResolver.define('getBylineData', async ({ context }) => {
         readinessScore: details.readiness.score,
         readinessLevel: details.readiness.level,
         riskLevel: details.risk.riskLevel,
-        activeSession: activeSession || null,
+        activeSession: currentSession(activeSession) || null,
       });
     } catch {
       // Skip keys that don't exist or aren't accessible to the viewer.

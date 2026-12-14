@@ -39,6 +39,7 @@ const RISK_APPEARANCE = {
 const CONFIDENCE_APPEARANCE = {
   verified: 'success',
   unverified: 'removed',
+  'policy-bypass': 'moved',
   blocked: 'removed',
   'in-progress': 'inprogress',
 };
@@ -253,6 +254,7 @@ const MissionControlApp = () => {
         content: (
           <Stack space="space.025">
             {s.testResults ? <Text>{s.testResults}</Text> : <Text>{s.summary || '—'}</Text>}
+            {s.confidence?.reason ? <Text>{s.confidence.reason}</Text> : null}
             {s.prUrl ? <Link href={s.prUrl}>Open PR</Link> : null}
           </Stack>
         ),
@@ -616,7 +618,7 @@ const MissionControlApp = () => {
                         handleTogglePolicy('autoTransitionOnPrReady', e.target.checked)
                       }
                     />
-                    <Text>Auto-transition Jira issue to In Review when PR Ready &amp; Verified</Text>
+                    <Text>Auto-transition Jira issue to In Review when the PR review policy permits</Text>
                   </Inline>
                   <Inline space="space.100" alignBlock="center">
                     <Toggle
@@ -627,7 +629,7 @@ const MissionControlApp = () => {
                         handleTogglePolicy('requireVerificationForShip', e.target.checked)
                       }
                     />
-                    <Text>Enforce Ship Confidence Gate (flag PR Ready runs missing test output)</Text>
+                    <Text>Require signed CI for review (off allows a labeled policy bypass)</Text>
                   </Inline>
                   <Inline space="space.100" alignBlock="center">
                     <Toggle

@@ -31,7 +31,7 @@
 5. **One-Click Engineering Spec Enrichment (`enrich-issue-spec`):**
    - Appends a structured ADF **Velageist Engineering Spec** (Acceptance Criteria + Verification Plan) directly into under-specified Jira tickets — lifting Readiness Scores live before coding starts.
 6. **Closed-Loop Auto-Transitions & Ship Confidence Verification Gate:**
-   - Automatically moves Jira tickets to **In Progress** when an agent starts and to **In Review** when marked `pr-ready` with passing verification evidence; flags **`UNVERIFIED`** if tests are missing/failing and posts a formatted ADF **Velageist Ship Report** comment.
+   - Automatically moves Jira tickets to **In Progress** when an agent starts and to **In Review** when marked `pr-ready` with [signed CI evidence](#ship-confidence-v1) under strict policy; flags **`UNVERIFIED`** if tests are missing/failing and posts a formatted ADF **Velageist Ship Report** comment.
 7. **10 Typed Atlassian MCP Tools (`rovo:mcp`) + `rovo:agent` + `SKILL.md`:**
    - `get-issue-context-bundle`, `search-project-issues`, `enrich-issue-spec`, `analyze-issue-risk`, `decompose-issue-tasks`, `register-agent-session`, `post-agent-progress`, `get-team-agent-activity`, `audit-project-readiness`, `get-teamwork-graph-context`.
    - Paired with `rovo:agent` (*Velageist Context Coordinator*) and open-source [`skills/velageist-atlassian-bridge/SKILL.md`](skills/velageist-atlassian-bridge/SKILL.md).
@@ -67,3 +67,56 @@ npm install
 npm test
 npm run lint
 ```
+
+## Ship Confidence v1
+
+The gate compares CI evidence with the last head reported by the desktop bridge.
+It does not fetch the current Git ref or inspect PR links. Report every head change.
+Set `VELAGEIST_CI_PUBLIC_KEY` in the Forge environment to the trusted CI signer's
+Ed25519 public key in SPKI PEM form. Without a valid key strict review stays closed.
+The signing service and desktop producer are separate integrations.
+
+1. Send `registerSession` with issueKey, branchName and headCommit (40 or 64 lowercase
+   hex characters). Update the head via a coding or testing `postProgress` after changes.
+2. Have CI attest the full required suite, including tests, after it finishes.
+   Use a unique runId, UTC ISO timestamp with milliseconds and a positive check count.
+   Only a successful run with every required check passed, no skips and no failures
+   can qualify. Future results and results older than 24 hours are rejected.
+3. Send a separate bridge update like this illustrative payload. Replace the sample
+   timestamp, commit, counts, run ID and signature with real CI output.
+
+```json
+{
+  "action": "postProgress",
+  "issueKey": "DEMO-1",
+  "stage": "pr-ready",
+  "evidence": {
+    "version": 1,
+    "source": "ci",
+    "runId": "demo/7",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "completedAt": "2026-12-14T01:00:00.000Z",
+    "conclusion": "success",
+    "total": 3,
+    "passed": 3,
+    "failed": 0,
+    "skipped": 0,
+    "signature": "<base64 Ed25519 signature>"
+  }
+}
+```
+
+The signer uses UTF-8 bytes of the compact JSON array below, in order, with
+the normalized uppercase issue key and exact registered branch. See
+`evidenceBytes` in `forge-app/src/readiness.js` and the synthetic test fixture.
+
+```js
+JSON.stringify(["velageist.ship", version, issueKey, branchName, source, runId,
+  commit, completedAt, conclusion, total, passed, failed, skipped])
+```
+
+Each update stands alone. Local results, MCP text, panel clicks and mixed text
+plus evidence do not verify. A disabled gate records `policy-bypass` and may
+permit review. Neither a bypass nor blocked work counts as verified.
+Both project and per-update auto-transition controls still apply. History keeps
+the original decision while current views expire stale or legacy approvals.
