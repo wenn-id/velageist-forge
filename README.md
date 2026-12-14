@@ -51,7 +51,7 @@
 - `forge-app/src/index.js` — Resolvers, Jira event triggers, Confluence byline, 10 `rovo:mcp` / `rovo:agent` handlers, `@forge/kvs` policy & encrypted token store, and `webtrigger` bridge
 - `forge-app/src/frontend/index.jsx`, `mission-control.jsx`, & `confluence-byline.jsx` — Forge UI Kit 2 (`@forge/react`) surfaces across Jira & Confluence
 - `forge-app/test/forge-logic.test.mjs` — Real-module Node unit test suite (16 tests across 4 suites)
-- `skills/velageist-atlassian-bridge/SKILL.md` — Open-source Agent Skill for external MCP/ACP coding agents
+- `skills/velageist-atlassian-bridge/SKILL.md` — Open-source Agent Skill for external MCP/ACP coding agents. See the [external MCP rehearsal](MCP_REHEARSAL.md) for inputs, side effects and limitations.
 - `CODEGEIST_SUBMISSION.md` — Devpost copy & 4-minute demo video script
 
 ## Attribution & Originality
