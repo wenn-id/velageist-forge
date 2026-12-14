@@ -657,7 +657,9 @@ bylineResolver.define('getBylineData', async ({ context }) => {
   }
 
   const [page, graphLinkedPages] = await Promise.all([
-    fetchConfluencePage(contentId, { useAppAuth: false }),
+    fetchConfluencePage(contentId, { useAppAuth: false }).catch(() => ({
+      error: 'Check your Confluence access and app consent, then refresh to retry.',
+    })),
     fetchConfluenceLinkedGraph({
       cloudId: context?.cloudId || '',
       pageId: contentId,
@@ -668,6 +670,7 @@ bylineResolver.define('getBylineData', async ({ context }) => {
       error: err?.message || 'Teamwork Graph query failed',
     })),
   ]);
+  if (page?.error) return { error: page.error };
   const keys = extractJiraKeysFromText(`${page.title}\n${page.plainText}`).slice(0, 8);
 
   const linkedTickets = [];

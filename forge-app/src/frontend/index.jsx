@@ -237,6 +237,27 @@ const App = () => {
     sessionId: session.sessionId, expectedRevision: session.revision, eventId: crypto.randomUUID(),
   });
   const confluenceDocs = issue?.confluenceDocs || [];
+  const [specTitle, specHint] = {
+    'access-required': [
+      'Confluence access required',
+      'Check your space permissions and app consent, then refresh. You can still use Jira.',
+    ],
+    'not-installed': [
+      'Confluence search not found',
+      'Ask a site admin to check that Velageist is installed in Confluence on this site, then refresh.',
+    ],
+    unavailable: [
+      'Confluence search unavailable',
+      'Check app consent and refresh to retry. You can still use Jira.',
+    ],
+    disabled: [
+      'Confluence search disabled',
+      'Ask the project admin to enable Confluence discovery in the workflow policy.',
+    ],
+  }[issue?.confluenceStatus] || [
+    'No matching Confluence specs found',
+    `Create a Confluence page mentioning "${issue?.issueKey}" or key terms from the title and refresh to attach it automatically (+15 Context Readiness).`,
+  ];
   const dispatchPayload = JSON.stringify(
     {
       issueKey: issue?.issueKey,
@@ -512,19 +533,8 @@ const App = () => {
           <Box paddingBlockStart="space.150">
             <Stack space="space.150">
               {confluenceDocs.length === 0 ? (
-                <SectionMessage
-                  appearance="information"
-                  title={
-                    issue?.confluenceStatus === 'not-installed'
-                      ? 'Confluence integration not installed yet'
-                      : 'No matching Confluence specs found'
-                  }
-                >
-                  <Text>
-                    {issue?.confluenceStatus === 'not-installed'
-                      ? 'Install Velageist on Confluence in this site to automatically attach architecture specs and RFCs matching Jira keys.'
-                      : `Create a Confluence page mentioning "${issue?.issueKey}" or key terms from the title and refresh to attach it automatically (+15 Context Readiness).`}
-                  </Text>
+                <SectionMessage appearance="information" title={specTitle}>
+                  <Text>{specHint}</Text>
                 </SectionMessage>
               ) : (
                 confluenceDocs.map((doc) => (

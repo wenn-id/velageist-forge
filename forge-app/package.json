@@ -4,7 +4,7 @@
   "description": "Velageist — Codegeist 2026 Forge App (Jira + Confluence Bi-Directional Context Engine, Atlassian Teamwork Graph, Pre-Flight Risk & Decomposition, Autonomous Triggers, 10 rovo:mcp tools, rovo:agent, Ship Confidence Gate).",
   "main": "src/index.js",
   "scripts": {
-    "test": "node --test test/forge-logic.test.mjs",
+    "test": "node --test test/forge-logic.test.mjs test/install-validation.test.mjs",
     "lint": "forge lint",
     "deploy:dev": "forge deploy -e development",
     "deploy:prod": "forge deploy -e production"

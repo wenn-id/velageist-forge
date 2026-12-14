@@ -151,3 +151,10 @@ The first list contains A at revision 2 and B at revision 1. The final list cont
 ### Local regression checks
 
 Run `npm test` in forge-app on Node 24. The in-memory store exercises conditional writes and transactions. Run `bun --no-install test/ui-check.mjs` from the same directory to check the JSX selection and cleanup targets with mocked Forge components. Neither test contacts a tenant.
+
+### Reviewer install check
+
+1. Use a clean Jira and Confluence test site with an authorized site admin and a separate reviewer. Record the Forge version, selected products and consent prompts. Check that the installer offers Jira and Confluence. Verify both installations on the same site before testing the byline.
+2. Create a synthetic Jira issue. Open Velageist Agent Bridge and the project’s Velageist Mission Control page. Compare the issue history and guard feed after creation and an edit. A guard label alone should never cause another label change.
+3. Publish a test page containing the actual issue key. Open Velageist Jira Links and verify the matching ticket. Refresh Confluence Specs in Jira after indexing.
+4. Repeat as the reviewer. If optional consent is offered, decline it, check the recovery message and confirm Jira remains usable. Grant access and refresh both views. Record any missing prompts. Redact names, tenant identifiers, tokens and installation links from evidence.
