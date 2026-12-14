@@ -27,3 +27,24 @@ test('skill arguments match the action inputs, required flags and primitive type
     assert.deepEqual(documented.sort(), expected.sort(), key);
   }
 });
+
+test('Coordinator exposes the reviewer actions through real handlers with the expected verbs', () => {
+  const agent = modules['rovo:agent'].find(a => a.key === 'velageist-coordinator');
+  const source = read('../src/index.js');
+  for (const [key, verb] of Object.entries({
+    'get-issue-context-bundle': 'GET',
+    'analyze-issue-risk': 'GET',
+    'get-team-agent-activity': 'GET',
+    'register-agent-session': 'CREATE',
+    'post-agent-progress': 'UPDATE',
+    'enrich-issue-spec': 'UPDATE',
+  })) {
+    assert.ok(agent.actions.includes(key), key);
+    assert.ok(agent.prompt.includes(key), key);
+    const action = modules.action.find(a => a.key === key);
+    assert.equal(action.actionVerb, verb);
+    const handler = modules.function.find(f => f.key === action.function).handler;
+    assert.ok(handler.startsWith('index.'));
+    assert.ok(source.includes('function ' + handler.slice(6) + '('), handler);
+  }
+});

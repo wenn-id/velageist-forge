@@ -723,3 +723,40 @@ describe('Parallel issue sessions', () => {
     assert.equal((await api.getTeamAgentActivity({ issueKey })).count, 0);
   });
 });
+
+test('Coordinator string revision updates only the selected issue session and project row', async t => {
+  const api = await forgeFixture(t);
+  const issueKey = 'KAN-9';
+  for (const id of ['qa7-a', 'qa7-b']) {
+    const result = await api.registerAgentSession({
+      issueKey, sessionId: id, eventId: id + '-start', agentName: 'QA7',
+      branchName: 'chat/' + id, planSummary: 'Check synthetic parcel sorting',
+    });
+    assert.ok(result.ok);
+  }
+  const readWorker = async sessionId => {
+    const { sessions } = await api.getTeamAgentActivity({ issueKey, sessionId });
+    assert.equal(sessions.length, 1);
+    return sessions[0];
+  };
+  const sibling = structuredClone(await readWorker('qa7-b'));
+  const target = await readWorker('qa7-a');
+  const event = {
+    issueKey, sessionId: target.sessionId, eventId: 'qa7-a-code',
+    expectedRevision: String(target.revision), stage: 'coding',
+    summary: 'Checking synthetic parcel sorting', addComment: false,
+  };
+  assert.ok((await api.postAgentProgress(event)).ok);
+  const before = await api.getTeamAgentActivity({ projectKey: 'KAN' });
+  assert.deepEqual(before.sessions.map(s => [s.sessionId, s.stage, s.revision]).sort(),
+    [['qa7-a', 'coding', 2], ['qa7-b', 'planning', 1]]);
+  const rejected = await api.postAgentProgress({
+    ...event, eventId: 'qa7-a-stale', stage: 'testing', addComment: true,
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'STALE');
+  assert.deepEqual(await api.getTeamAgentActivity({ projectKey: 'KAN' }), before);
+  assert.deepEqual(await readWorker('qa7-b'), sibling);
+  assert.equal((await readWorker('qa7-a')).revision, 2);
+  assert.deepEqual(api.comments, []);
+});
