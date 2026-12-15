@@ -37,6 +37,7 @@ const GRAPH_STATUS_APPEARANCE = {
 
 const GRAPH_STATUS_LABEL = {
   connected: 'CONNECTED',
+  empty: 'EMPTY',
   'consent-needed': 'CONSENT NEEDED',
   unavailable: 'UNAVAILABLE',
   skipped: 'SKIPPED',
@@ -99,6 +100,9 @@ const ConfluenceBylineApp = () => {
     return (
       <SectionMessage appearance="error" title="Velageist Bridge Error">
         <Text>{error}</Text>
+        <Button appearance="subtle" onClick={load}>
+          Refresh
+        </Button>
       </SectionMessage>
     );
   }
@@ -149,7 +153,9 @@ const ConfluenceBylineApp = () => {
                   </Lozenge>
                 </Inline>
 
-                {t.activeSession ? (
+                {t.sessions?.length > 1 ? (
+                  <Text>{t.sessions.length} sessions · Open the Jira panel to select one.</Text>
+                ) : t.activeSession ? (
                   <Stack space="space.050">
                     <Inline space="space.100" alignBlock="center">
                       <Text>
@@ -218,7 +224,7 @@ const ConfluenceBylineApp = () => {
                   </Inline>
                 ))}
               </Stack>
-            ) : graphInfo.status === 'connected' ? (
+            ) : graphInfo.status === 'empty' ? (
               <Text>No linked Confluence pages discovered via Teamwork Graph for this page.</Text>
             ) : (
               <Text>

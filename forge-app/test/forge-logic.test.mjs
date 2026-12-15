@@ -266,7 +266,7 @@ describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
     });
     assert.equal(branch.kind, 'branch');
     assert.equal(branch.title, 'chat/kan-1-twg');
-    assert.equal(branch.status, 'ACTIVE');
+    assert.equal(branch.status, 'UNKNOWN');
 
     const commit = normalizeDevArtifact({
       __typename: 'ExternalCommit',
@@ -363,7 +363,7 @@ describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
       userData: {},
       errors: ['velageist_issueGoals: timeout contacting upstream service'],
     });
-    assert.equal(partial.status, 'partial');
+    assert.equal(partial.status, 'unavailable');
 
     const unavailable = normalizeIssueGraphData({
       echoOk: false,
@@ -475,45 +475,42 @@ describe('Ship Confidence v1', () => {
     assert.ok(text.includes(result.reason));
   });
 
-  test('real progress handler: strict rejects 0, eligible 1, opt-outs 0, bypass 1', async (t) => {
-    // Replace only external boundaries. Load the actual registration, storage
-    // index, policy and transition paths from the Forge entry point.
-    const stubs = {
-      '@forge/resolver': 'export default class Resolver { define(){} getDefinitions(){} }',
-      '@forge/kvs': 'export const kvs = new Map()',
-      './confluence-client': 'export function fetchConfluencePage(){}',
-      './teamwork-graph': 'export let fetchConfluenceLinkedGraph, fetchTeamworkGraphContext',
-      './jira-client': [
-        'export let attachRemoteLinkToJira, createLinkedChildTasks, enrichJiraIssueSpec,',
-        ' fetchIssueDetails, postContextCoachComment, postShipReportComment,',
-        ' searchJiraIssuesViaJql, updateReadinessLabels;',
-        'export const calls = [];',
-        'export function transitionJiraIssue(key, intent) { calls.push([key, intent]);',
-        'return { transitioned: true, toStatus: "In Review" }; }',
-      ].join(''),
-    };
-    const hooks = registerHooks({
-      resolve(name, context, next) {
-        if (Object.hasOwn(stubs, name)) {
-          return { url: 'data:text/javascript,' + encodeURIComponent(stubs[name]), shortCircuit: true };
-        }
-        if (context.parentURL?.endsWith('/src/index.js') && name.startsWith('./')) {
-          return next(name + '.js', context);
-        }
-        return next(name, context);
-      },
-    });
-    t.after(() => hooks.deregister());
-    const { registerAgentSession, postAgentProgress, getTeamAgentActivity } = await import('../src/index.js');
-    const { calls } = await import('./jira-client');
-    const { kvs } = await import('@forge/kvs');
+  test('replaying signed progress moves Jira once and never transfers a pass to the other branch', async (t) => {
+    const api = await forgeFixture(t);
     const oldKey = process.env.VELAGEIST_CI_PUBLIC_KEY;
     t.after(() => {
       if (oldKey === undefined) delete process.env.VELAGEIST_CI_PUBLIC_KEY;
       else process.env.VELAGEIST_CI_PUBLIC_KEY = oldKey;
     });
     process.env.VELAGEIST_CI_PUBLIC_KEY = publicKey;
-    const register = () => registerAgentSession({ issueKey, branchName, headCommit, autoTransition: false });
+    for (const id of ['A', 'B']) {
+      await api.registerAgentSession({
+        issueKey, sessionId: id, eventId: 'start', headCommit, autoTransition: false,
+        branchName: id === 'A' ? branchName : 'other',
+      });
+    }
+    const event = { issueKey, sessionId: 'A', stage, eventId: 'ci', expectedRevision: 1, evidence };
+    assert.equal((await api.postAgentProgress(event)).confidence.verified, true);
+    assert.equal((await api.postAgentProgress(event)).replayed, true);
+    assert.equal((await api.postAgentProgress({ ...event, sessionId: 'B' })).confidence.verified, false);
+    const { sessions } = await api.getTeamAgentActivity({ issueKey });
+    assert.deepEqual(sessions.map((s) => [s.sessionId, s.confidence.verified, s.history.length]),
+      [['B', false, 2], ['A', true, 2]]);
+    assert.deepEqual(api.calls, [[issueKey, 'in-review']]);
+  });
+
+  test('real progress handler: strict rejects 0, eligible 1, opt-outs 0, bypass 1', async (t) => {
+    const { registerAgentSession, postAgentProgress, getTeamAgentActivity, calls, kvs } = await forgeFixture(t);
+    const oldKey = process.env.VELAGEIST_CI_PUBLIC_KEY;
+    t.after(() => {
+      if (oldKey === undefined) delete process.env.VELAGEIST_CI_PUBLIC_KEY;
+      else process.env.VELAGEIST_CI_PUBLIC_KEY = oldKey;
+    });
+    process.env.VELAGEIST_CI_PUBLIC_KEY = publicKey;
+    const register = () => {
+      kvs.clear();
+      return registerAgentSession({ issueKey, branchName, headCommit, autoTransition: false });
+    };
     const post = (input) => postAgentProgress({ issueKey, stage, ...input });
     assert.equal((await post({ headCommit, branchName, evidence })).confidence.verified, false);
     for (const [name, input] of failures) {
@@ -550,4 +547,216 @@ describe('Ship Confidence v1', () => {
     assert.deepEqual(calls, [[issueKey, 'in-review']]);
     t.diagnostic(failures.length + ' rejected fixtures: 0 calls. Eligible: 1. Opt-outs: 0. Bypass: 1.');
   });
+});
+
+async function forgeFixture(t) {
+  // Replace only external boundaries. Load the actual registration, storage
+  // index, policy and transition paths from the Forge entry point.
+  const stubs = {
+    '@forge/resolver': 'export default class Resolver { define(){} getDefinitions(){} }',
+
+    './confluence-client': 'export function fetchConfluencePage(){}',
+    './teamwork-graph': 'export let fetchConfluenceLinkedGraph, fetchTeamworkGraphContext',
+    './jira-client': [
+      'export let attachRemoteLinkToJira, createLinkedChildTasks, enrichJiraIssueSpec,',
+      ' fetchIssueDetails, postContextCoachComment,',
+      ' searchJiraIssuesViaJql, updateReadinessLabels;',
+      'export const calls = [], comments = [];',
+      'export function postShipReportComment(key) { comments.push(key); return true; }',
+      'export function transitionJiraIssue(key, intent) { calls.push([key, intent]);',
+      'return { transitioned: true, toStatus: "In Review" }; }',
+    ].join(''),
+  };
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (name === '@forge/kvs') {
+        return { url: new URL('./memory-kvs.mjs', import.meta.url).href, shortCircuit: true };
+      }
+      if (Object.hasOwn(stubs, name)) {
+        return { url: 'data:text/javascript,' + encodeURIComponent(stubs[name]), shortCircuit: true };
+      }
+      if (context.parentURL?.endsWith('/src/index.js') && name.startsWith('./')) {
+        return next(name + '.js', context);
+      }
+      return next(name, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const api = await import('../src/index.js');
+  const { calls, comments } = await import('./jira-client');
+  const { kvs } = await import('@forge/kvs');
+  kvs.clear();
+  calls.length = comments.length = 0;
+  return { ...api, kvs, calls, comments };
+}
+
+describe('Parallel issue sessions', () => {
+  const issueKey = 'DEMO-4';
+  const worker = (sessionId) => ({
+    issueKey, sessionId, eventId: 'start', branchName: 'chat/' + sessionId,
+    headCommit: sessionId.toLowerCase().repeat(40),
+  });
+  const update = (sessionId, stage) => ({
+    issueKey, sessionId, eventId: 'update', expectedRevision: 1, stage, addComment: true,
+  });
+
+  test('interleaving, retries, conflicts and targeted cleanup preserve sibling state', async (t) => {
+    const api = await forgeFixture(t);
+    const list = async () => (await api.getTeamAgentActivity({ issueKey })).sessions;
+    const [a, b] = await Promise.all(['A', 'B'].map((id) => api.registerAgentSession(worker(id))));
+    assert.ok(a.ok && b.ok);
+    assert.equal((await api.registerAgentSession(worker('A'))).replayed, true);
+    assert.equal(api.calls.length, 2);
+    assert.equal((await api.postAgentProgress({ issueKey, stage: 'testing' })).code, 'AMBIGUOUS');
+    const event = { ...update('A', 'coding'), testResults: 'A only' };
+    const [first, retry] = await Promise.all([api.postAgentProgress(event), api.postAgentProgress(event)]);
+    assert.ok(first.ok && retry.ok && retry.replayed);
+    assert.equal(api.calls.length, 3);
+    assert.equal(api.comments.length, 1);
+    assert.equal((await api.postAgentProgress({ ...event, stage: 'blocked' })).code, 'EVENT_CONFLICT');
+    assert.equal((await api.postAgentProgress({ ...event, eventId: 'older' })).code, 'STALE');
+    await api.postAgentProgress({ ...update('B', 'pr-ready'), evidence: { source: 'local' } });
+    const before = await list();
+    const A = before.find((s) => s.sessionId === 'A');
+    const B = before.find((s) => s.sessionId === 'B');
+    assert.deepEqual(A.history.map((h) => h.stage), ['planning', 'coding']);
+    assert.deepEqual(B.history.map((h) => h.stage), ['planning', 'pr-ready']);
+    assert.equal(A.testResults, 'A only');
+    assert.equal(B.testResults, '');
+    assert.equal(B.confidence.source, 'local');
+    assert.equal(A.headCommit, 'a'.repeat(40));
+    assert.equal(B.headCommit, 'b'.repeat(40));
+    assert.equal((await api.getTeamAgentActivity({ projectKey: 'DEMO' })).count, 2);
+    const clear = { issueKey, sessionId: 'A', expectedRevision: 2, eventId: 'clear' };
+    assert.equal((await api.clearAgentSession({ ...clear, expectedRevision: 1 })).code, 'STALE');
+    assert.ok((await api.clearAgentSession(clear)).ok);
+    assert.ok((await api.clearAgentSession(clear)).replayed);
+    assert.equal((await api.registerAgentSession(worker('A'))).session, null);
+    assert.equal((await api.postAgentProgress({ issueKey, stage: 'coding' })).code, 'SESSION_REQUIRED');
+    assert.deepEqual(await list(), [B]);
+    assert.equal((await api.getTeamAgentActivity({})).count, 1);
+    assert.equal(api.comments.length, 2);
+    assert.equal(api.calls.length, 3);
+    t.diagnostic('Before: A coding r2, B pr-ready r2. After clear A: B unchanged, including history and confidence.');
+  });
+
+  test('legacy read and first scoped write migrate once without resetting history', async (t) => {
+    const api = await forgeFixture(t);
+    const key = 'velageist-session:' + issueKey;
+    const old = { issueKey, projectKey: 'DEMO', branchName: 'original', stage: 'testing',
+      history: [{ stage: 'testing', summary: 'keep this' }] };
+    api.kvs.set(key, old);
+    api.kvs.set('velageist-sessions-index', [old]);
+    for (let i = 0; i < 2; i++) {
+      const { sessions } = await api.getTeamAgentActivity({ issueKey });
+      assert.equal(sessions[0].sessionId, 'legacy');
+      assert.equal(sessions[0].revision, 0);
+    }
+    await api.registerAgentSession(worker('B'));
+    await api.registerAgentSession(worker('B'));
+    assert.equal(api.kvs.has(key), false);
+    const event = { ...update('legacy', 'blocked'), expectedRevision: '0' };
+    await api.postAgentProgress(event);
+    await api.postAgentProgress(event);
+    const { sessions } = await api.getTeamAgentActivity({ issueKey, sessionId: 'legacy' });
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].history.length, 2);
+    assert.equal(sessions[0].history[0].summary, 'keep this');
+    assert.equal((await api.getTeamAgentActivity({})).count, 2);
+  });
+
+  test('different issues race for the recent index without losing either worker', async (t) => {
+    const api = await forgeFixture(t);
+    const results = await Promise.all(['DEMO-1', 'DEMO-2'].map((key) =>
+      api.registerAgentSession({ ...worker('A'), issueKey: key })));
+    assert.ok(results.every((r) => r.ok));
+    const { sessions } = await api.getTeamAgentActivity({});
+    assert.deepEqual(sessions.map((s) => s.issueKey).sort(), ['DEMO-1', 'DEMO-2']);
+  });
+
+  test('bridge registration, lookup, revision conflicts and scoped MCP cleanup', async (t) => {
+    const api = await forgeFixture(t);
+    const request = async (action, input) => {
+      const res = await api.bridgeHandler({
+        method: 'POST', headers: { 'X-Velageist-Token': 'synthetic' },
+        body: JSON.stringify({ action, ...input }),
+      });
+      return [res.statusCode, JSON.parse(res.body)];
+    };
+    assert.equal((await request('registerSession', { issueKey, sessionId: 'A' }))[0], 400);
+    for (const id of ['A', 'B']) assert.equal((await request('registerSession', worker(id)))[0], 200);
+    const query = { issueKey, sessionId: 'B' };
+    assert.equal((await request('listSessions', query))[1].sessions[0].sessionId, 'B');
+    assert.equal((await request('postProgress', { issueKey, stage: 'testing' }))[0], 409);
+    assert.equal((await request('clearSession', { ...query, eventId: 'clear' }))[1].code, 'STALE');
+    assert.equal((await request('clearSession', { ...query, eventId: 'clear', expectedRevision: 1 }))[0], 200);
+    assert.equal((await request('listSessions', { issueKey }))[1].count, 1);
+    assert.ok((await api.postAgentProgress(update('A', 'clear'))).ok);
+    assert.equal((await request('listSessions', { issueKey }))[1].count, 0);
+  });
+
+  test('competing updates at one revision produce one winner and one stale result', async (t) => {
+    const api = await forgeFixture(t);
+    await api.registerAgentSession(worker('A'));
+    const results = await Promise.all(['testing', 'blocked'].map((stage) =>
+      api.postAgentProgress({ ...update('A', stage), eventId: stage })));
+    assert.equal(results.filter((r) => r.ok).length, 1);
+    assert.equal(results.filter((r) => r.code === 'STALE').length, 1);
+    assert.equal(api.comments.length, 1);
+    assert.equal((await api.getTeamAgentActivity({ issueKey })).sessions[0].revision, 2);
+  });
+
+  test('lost storage confirmation cannot repeat the Jira side effect', async (t) => {
+    const api = await forgeFixture(t);
+    api.kvs.failNext = true;
+    const request = {
+      method: 'POST', headers: { 'X-Velageist-Token': 'synthetic' },
+      body: JSON.stringify({ ...worker('A'), action: 'registerSession' }),
+    };
+    for (let i = 0; i < 2; i++) {
+      const response = await api.bridgeHandler(request);
+      assert.equal(response.statusCode, 409);
+      assert.equal(JSON.parse(response.body).code, 'UNCERTAIN');
+    }
+
+    assert.equal(api.calls.length, 1);
+    assert.equal((await api.getTeamAgentActivity({ issueKey })).count, 0);
+  });
+});
+
+test('Coordinator string revision updates only the selected issue session and project row', async t => {
+  const api = await forgeFixture(t);
+  const issueKey = 'KAN-9';
+  for (const id of ['qa7-a', 'qa7-b']) {
+    const result = await api.registerAgentSession({
+      issueKey, sessionId: id, eventId: id + '-start', agentName: 'QA7',
+      branchName: 'chat/' + id, planSummary: 'Check synthetic parcel sorting',
+    });
+    assert.ok(result.ok);
+  }
+  const readWorker = async sessionId => {
+    const { sessions } = await api.getTeamAgentActivity({ issueKey, sessionId });
+    assert.equal(sessions.length, 1);
+    return sessions[0];
+  };
+  const sibling = structuredClone(await readWorker('qa7-b'));
+  const target = await readWorker('qa7-a');
+  const event = {
+    issueKey, sessionId: target.sessionId, eventId: 'qa7-a-code',
+    expectedRevision: String(target.revision), stage: 'coding',
+    summary: 'Checking synthetic parcel sorting', addComment: false,
+  };
+  assert.ok((await api.postAgentProgress(event)).ok);
+  const before = await api.getTeamAgentActivity({ projectKey: 'KAN' });
+  assert.deepEqual(before.sessions.map(s => [s.sessionId, s.stage, s.revision]).sort(),
+    [['qa7-a', 'coding', 2], ['qa7-b', 'planning', 1]]);
+  const rejected = await api.postAgentProgress({
+    ...event, eventId: 'qa7-a-stale', stage: 'testing', addComment: true,
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'STALE');
+  assert.deepEqual(await api.getTeamAgentActivity({ projectKey: 'KAN' }), before);
+  assert.deepEqual(await readWorker('qa7-b'), sibling);
+  assert.equal((await readWorker('qa7-a')).revision, 2);
+  assert.deepEqual(api.comments, []);
 });

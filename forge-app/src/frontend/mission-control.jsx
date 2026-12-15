@@ -53,6 +53,7 @@ const GRAPH_STATUS_APPEARANCE = {
 
 const GRAPH_STATUS_LABEL = {
   connected: 'CONNECTED',
+  empty: 'EMPTY',
   partial: 'PARTIAL',
   'consent-needed': 'CONSENT NEEDED',
   unavailable: 'UNAVAILABLE',
@@ -166,11 +167,14 @@ const MissionControlApp = () => {
     }
   };
 
-  const handleClearSession = async (issueKey) => {
+  const handleClearSession = async ({ issueKey, sessionId, revision }) => {
     setBusy(true);
     setNotice(null);
     try {
-      await invoke('clearProjectSession', { issueKey });
+      const result = await invoke('clearProjectSession', {
+        issueKey, sessionId, expectedRevision: revision, eventId: crypto.randomUUID(),
+      });
+      if (result?.error) setNotice(result.error);
       await loadData();
     } finally {
       setBusy(false);
@@ -219,7 +223,7 @@ const MissionControlApp = () => {
   const token = data?.bridgeToken || '';
 
   const sessionRows = sessions.map((s) => ({
-    key: s.issueKey,
+    key: `${s.issueKey}:${s.sessionId}`,
     cells: [
       { key: 'issue', content: <Lozenge appearance="default">{s.issueKey}</Lozenge> },
       {
@@ -229,7 +233,7 @@ const MissionControlApp = () => {
             <Text>
               <Strong>{s.agentName}</Strong>
             </Text>
-            <Text>{s.branchName}</Text>
+            <Text>{s.branchName} · {s.sessionId}</Text>
           </Stack>
         ),
       },
@@ -264,7 +268,7 @@ const MissionControlApp = () => {
         content: (
           <Button
             appearance="subtle"
-            onClick={() => handleClearSession(s.issueKey)}
+            onClick={() => handleClearSession(s)}
             isDisabled={busy}
           >
             Clear
@@ -543,7 +547,7 @@ const MissionControlApp = () => {
                           ))}
                         </Stack>
                       ) : (
-                        <Text>No Atlassian Teams returned for your account yet.</Text>
+                        <Text>{teamGraph.available?.teams ? 'No teams returned.' : 'Teams unavailable.'}</Text>
                       )}
                     </SectionMessage>
 
@@ -552,7 +556,7 @@ const MissionControlApp = () => {
                       head={ASSIGNED_WORK_HEAD}
                       rows={assignedWorkRows}
                       rowsPerPage={8}
-                      emptyView="No assigned Jira work items returned from Teamwork Graph."
+                      emptyView={teamGraph.available?.assignedWork ? 'No assigned work returned.' : 'Assigned work unavailable.'}
                     />
 
                     <SectionMessage
@@ -573,7 +577,7 @@ const MissionControlApp = () => {
                         </Stack>
                       ) : (
                         <Text>
-                          No recent Confluence pages returned from Teamwork Graph for this user.
+                          {teamGraph.available?.userPages ? 'No pages returned.' : 'Pages unavailable.'}
                         </Text>
                       )}
                     </SectionMessage>
