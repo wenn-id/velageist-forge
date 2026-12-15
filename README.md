@@ -52,7 +52,7 @@
 - `forge-app/src/index.js` — Resolvers, Jira event triggers, Confluence byline, 10 `rovo:mcp` / `rovo:agent` handlers, `@forge/kvs` policy & encrypted token store, and `webtrigger` bridge
 - `forge-app/src/frontend/index.jsx`, `mission-control.jsx`, & `confluence-byline.jsx` — Forge UI Kit 2 (`@forge/react`) surfaces across Jira & Confluence
 - `forge-app/test/forge-logic.test.mjs` — Real-module Node unit test suite (16 tests across 4 suites)
-- `skills/velageist-atlassian-bridge/SKILL.md` — Open-source Agent Skill for external MCP/ACP coding agents
+- `skills/velageist-atlassian-bridge/SKILL.md` — Open-source Agent Skill for external MCP/ACP coding agents. See the [external MCP rehearsal](MCP_REHEARSAL.md) for inputs, side effects and limitations.
 - `CODEGEIST_SUBMISSION.md` — Devpost copy & 4-minute demo video script
 
 ## Attribution & Originality
@@ -120,3 +120,42 @@ plus evidence do not verify. A disabled gate records `policy-bypass` and may
 permit review. Neither a bypass nor blocked work counts as verified.
 Both project and per-update auto-transition controls still apply. History keeps
 the original decision while current views expire stale or legacy approvals.
+
+## Parallel sessions v1
+
+The bridge advertises `parallel-sessions-v1` on ping. A session belongs to one issue and branch. Use a fresh worker ID per launch and a unique event ID per operation. Both IDs accept 1–96 ASCII letters, digits, dots, hyphens or underscores. Keep both IDs and the exact body on transport retries. Read the returned `session.revision` before a new progress or cleanup request.
+
+For scoped workers, also include sessionId and eventId in the Ship Confidence example above and send expectedRevision on progress.
+
+Example requests in order, each sent separately to the bridge:
+
+```json
+[
+  {"action":"registerSession","issueKey":"DEMO-4","sessionId":"A","eventId":"start","branchName":"chat/a"},
+  {"action":"registerSession","issueKey":"DEMO-4","sessionId":"B","eventId":"start","branchName":"chat/b"},
+  {"action":"postProgress","issueKey":"DEMO-4","sessionId":"A","eventId":"test","expectedRevision":1,"stage":"testing"},
+  {"action":"listSessions","issueKey":"DEMO-4"},
+  {"action":"clearSession","issueKey":"DEMO-4","sessionId":"A","eventId":"clear","expectedRevision":2},
+  {"action":"listSessions","issueKey":"DEMO-4","sessionId":"B"}
+]
+```
+
+The first list contains A at revision 2 and B at revision 1. The final list contains only B. Each worker keeps its own head, evidence and last 12 history entries. `getContextBundle` exposes `sessions` and supplies `activeSession` only for a single worker. Project activity uses the 50 most recent summaries across the installation. Pass issueKey for the complete issue list. Issue status belongs to Jira and is shared by all workers.
+
+### Compatibility and retries
+
+- Old single-session records read as `legacy` at revision 0. The first successful write migrates the record atomically. Legacy calls without IDs can start or update a single legacy worker. They cannot guarantee retry deduplication. Once cleared, use a fresh scoped ID.
+- Invalid IDs return HTTP 400. Conflicts return HTTP 409 with a code and recovery message. For AMBIGUOUS, SESSION_REQUIRED or STALE, reload the issue list and choose the worker and current revision. For BUSY retry unchanged. Reusing an event ID with different input returns EVENT_CONFLICT. A cleared ID cannot be reused.
+- Completed event receipts last seven days. A replay returns the current session (null after cleanup) and `replayed: true`. Stale revisions still fail after expiry. The bridge reserves an event before contacting Jira. A timeout between Jira and storage can leave an unresolved receipt. For UNCERTAIN, inspect Jira, comments and the current session before reconciling. Do not automatically generate another event.
+- Conditional KVS creates serialize each issue. A second lock protects the shared recent list only during commit. Both have a 120-second fallback TTL. The session, issue index, recent list, legacy removal and completion receipt share one transaction. Jira actions are outside that transaction. Validate contention and timeout behavior on a test tenant before rollout.
+
+### Local regression checks
+
+Run `npm test` in forge-app on Node 24. The in-memory store exercises conditional writes and transactions. Run `bun --no-install test/ui-check.mjs` from the same directory to check the JSX selection and cleanup targets with mocked Forge components. Neither test contacts a tenant.
+
+### Reviewer install check
+
+1. Use a clean Jira and Confluence test site with an authorized site admin and a separate reviewer. Record the Forge version, selected products and consent prompts. Check that the installer offers Jira and Confluence. Verify both installations on the same site before testing the byline.
+2. Create a synthetic Jira issue. Open Velageist Agent Bridge and the project’s Velageist Mission Control page. Compare the issue history and guard feed after creation and an edit. A guard label alone should never cause another label change.
+3. Publish a test page containing the actual issue key. Open Velageist Jira Links and verify the matching ticket. Refresh Confluence Specs in Jira after indexing.
+4. Repeat as the reviewer. If optional consent is offered, decline it, check the recovery message and confirm Jira remains usable. Grant access and refresh both views. Record any missing prompts. Redact names, tenant identifiers, tokens and installation links from evidence.

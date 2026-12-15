@@ -166,11 +166,14 @@ const MissionControlApp = () => {
     }
   };
 
-  const handleClearSession = async (issueKey) => {
+  const handleClearSession = async ({ issueKey, sessionId, revision }) => {
     setBusy(true);
     setNotice(null);
     try {
-      await invoke('clearProjectSession', { issueKey });
+      const result = await invoke('clearProjectSession', {
+        issueKey, sessionId, expectedRevision: revision, eventId: crypto.randomUUID(),
+      });
+      if (result?.error) setNotice(result.error);
       await loadData();
     } finally {
       setBusy(false);
@@ -219,7 +222,7 @@ const MissionControlApp = () => {
   const token = data?.bridgeToken || '';
 
   const sessionRows = sessions.map((s) => ({
-    key: s.issueKey,
+    key: `${s.issueKey}:${s.sessionId}`,
     cells: [
       { key: 'issue', content: <Lozenge appearance="default">{s.issueKey}</Lozenge> },
       {
@@ -229,7 +232,7 @@ const MissionControlApp = () => {
             <Text>
               <Strong>{s.agentName}</Strong>
             </Text>
-            <Text>{s.branchName}</Text>
+            <Text>{s.branchName} · {s.sessionId}</Text>
           </Stack>
         ),
       },
@@ -264,7 +267,7 @@ const MissionControlApp = () => {
         content: (
           <Button
             appearance="subtle"
-            onClick={() => handleClearSession(s.issueKey)}
+            onClick={() => handleClearSession(s)}
             isDisabled={busy}
           >
             Clear

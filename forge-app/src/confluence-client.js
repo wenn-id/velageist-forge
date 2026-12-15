@@ -1,5 +1,11 @@
 import api, { route } from '@forge/api';
 
+function confluenceStatus(status) {
+  if (status === 401 || status === 403) return 'access-required';
+  if (status === 404) return 'not-installed';
+  return 'unavailable';
+}
+
 function stripHtmlTags(html) {
   return String(html || '')
     .replace(/<[^>]+>/g, ' ')
@@ -47,7 +53,7 @@ export async function discoverConfluenceDocs(issueKey, summary, { useAppAuth = f
 
     if (!res.ok) {
       return {
-        status: res.status === 401 || res.status === 403 ? 'not-installed' : `error-${res.status}`,
+        status: confluenceStatus(res.status),
         docs: [],
       };
     }
@@ -69,8 +75,8 @@ export async function discoverConfluenceDocs(issueKey, summary, { useAppAuth = f
     });
 
     return { status: 'connected', docs };
-  } catch {
-    return { status: 'not-installed', docs: [] };
+  } catch (error) {
+    return { status: confluenceStatus(error?.status), docs: [] };
   }
 }
 
@@ -89,8 +95,10 @@ export async function fetchConfluencePage(pageId, { useAppAuth = false } = {}) {
   );
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Failed to fetch Confluence page ${pageId} (${res.status}): ${body}`);
+    if (confluenceStatus(res.status) === 'access-required') {
+      return { error: 'Check your Confluence page access and app consent, then refresh.' };
+    }
+    return { error: 'Could not load this page. Check page access and refresh to retry.' };
   }
 
   const page = await res.json();

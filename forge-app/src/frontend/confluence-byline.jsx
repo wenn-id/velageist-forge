@@ -99,6 +99,9 @@ const ConfluenceBylineApp = () => {
     return (
       <SectionMessage appearance="error" title="Velageist Bridge Error">
         <Text>{error}</Text>
+        <Button appearance="subtle" onClick={load}>
+          Refresh
+        </Button>
       </SectionMessage>
     );
   }
@@ -149,7 +152,9 @@ const ConfluenceBylineApp = () => {
                   </Lozenge>
                 </Inline>
 
-                {t.activeSession ? (
+                {t.sessions?.length > 1 ? (
+                  <Text>{t.sessions.length} sessions · Open the Jira panel to select one.</Text>
+                ) : t.activeSession ? (
                   <Stack space="space.050">
                     <Inline space="space.100" alignBlock="center">
                       <Text>

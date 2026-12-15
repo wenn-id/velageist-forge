@@ -8,6 +8,7 @@ import {
 import { discoverConfluenceDocs } from './confluence-client';
 import {
   computeReadiness,
+  isContextLabel,
   projectKeyFromIssue,
   selectTransitionTarget,
   slugifyBranch,
@@ -202,9 +203,7 @@ export async function enrichJiraIssueSpec(
 export async function updateReadinessLabels(issueKey, score, { useAppAuth = false } = {}) {
   const details = await fetchIssueDetails(issueKey, { useAppAuth, discoverConfluence: false });
   const existing = details.labels || [];
-  const stripped = existing.filter(
-    (l) => l !== 'velageist-ready' && l !== 'velageist-needs-context'
-  );
+  const stripped = existing.filter(isContextLabel);
   const targetLabel =
     score >= 80 ? 'velageist-ready' : score < 50 ? 'velageist-needs-context' : null;
   const nextLabels = targetLabel ? [...stripped, targetLabel] : stripped;
