@@ -1,7 +1,7 @@
 # Velageist — Codegeist 2026 (Atlassian Forge Context & Ship Engine)
 
 > **Build with context. Ship with confidence.**
-> Velageist is a cross-product **Atlassian Forge** application (**Jira + Confluence + Atlassian Teamwork Graph + Rovo MCP + Rovo Agent**) that audits engineering context readiness, pulls cross-app Teamwork Graph relationships, enriches missing specs, orchestrates local isolated coding-agent worktrees, auto-transitions Jira workflow states, and enforces a **Ship Confidence Verification Gate** before code is reviewed.
+> Velageist is a cross-product **Atlassian Forge** application (**Jira + Confluence + Atlassian Teamwork Graph + Rovo MCP + Rovo Agent**) that audits engineering context readiness, checks related Jira work through Teamwork Graph, enriches missing specs, orchestrates local isolated coding-agent worktrees, auto-transitions Jira workflow states, and enforces a **Ship Confidence Verification Gate** before code is reviewed.
 
 ## Repositories & Live Production Deployment
 
@@ -17,9 +17,9 @@
 ## Core Forge v5.0 Capabilities (100% Original)
 
 1. **Atlassian Teamwork Graph Integration (`api.asUser().requestTeamworkGraph()`):**
-   - Queries curated Teamwork Graph GraphQL fields verified against the live site SDL schema using **12 granular `read:graph:*` scopes** (`issue`, `issue-status`, `page`, `user`, `team`, `goal`, `pull-request`, `branch`, `commit`, `build`, `deployment`, `repository`).
-   - Surfaces **Atlassian Goals**, **Issue Hierarchy**, **External Dev Artifacts** (PRs, branches, commits, builds, deployments, repositories), **User Teams**, **Assigned Jira Work**, **Recent Confluence Pages**, and **Linked Confluence Pages** across Jira Issue Panel, Mission Control, Confluence Byline, `rovo:mcp`, and `rovo:agent`.
-   - Reports explicit status (`CONNECTED`, `PARTIAL`, `CONSENT NEEDED`, `UNAVAILABLE`) with actionable admin consent guidance if scopes are not yet granted.
+   - The Jira panel checks `jiraWorkItemHierarchy` for related work. Pre-Flight Risk names the source and suggests which keys to review before creating tasks. The numeric risk score stays independent.
+   - Dispatch JSON and the user-scoped context bundle expose `graphReview` when site and issue context are available. Viewer data stays out of the overlap check.
+   - A successful empty query, missing permissions and service failures have separate guidance. Jira remains usable. See the [Graph rehearsal](GRAPH_REHEARSAL.md) for live results and simulated failures.
 2. **Bi-Directional Cross-Product Context Engine (Jira ↔ Confluence):**
    - **Jira → Confluence:** Pulls Jira fields, linked issues, remote links, and comments, then automatically discovers matching **Confluence architecture specs & RFCs** via CQL (`search:confluence`). Scores every ticket across **6 Context Readiness dimensions (0–100)**.
    - **Confluence → Jira (`confluence:contentBylineItem`):** Adds **Velageist Jira Links** right beneath every Confluence page title — automatically detecting mentioned Jira keys, displaying live Readiness Scores, Pre-Flight Risk, and active local agent status inside Confluence, with 1-click **Attach Spec Link to Jira (+15 Context)**.

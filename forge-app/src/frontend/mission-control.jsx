@@ -53,6 +53,7 @@ const GRAPH_STATUS_APPEARANCE = {
 
 const GRAPH_STATUS_LABEL = {
   connected: 'CONNECTED',
+  empty: 'EMPTY',
   partial: 'PARTIAL',
   'consent-needed': 'CONSENT NEEDED',
   unavailable: 'UNAVAILABLE',
@@ -546,7 +547,7 @@ const MissionControlApp = () => {
                           ))}
                         </Stack>
                       ) : (
-                        <Text>No Atlassian Teams returned for your account yet.</Text>
+                        <Text>{teamGraph.available?.teams ? 'No teams returned.' : 'Teams unavailable.'}</Text>
                       )}
                     </SectionMessage>
 
@@ -555,7 +556,7 @@ const MissionControlApp = () => {
                       head={ASSIGNED_WORK_HEAD}
                       rows={assignedWorkRows}
                       rowsPerPage={8}
-                      emptyView="No assigned Jira work items returned from Teamwork Graph."
+                      emptyView={teamGraph.available?.assignedWork ? 'No assigned work returned.' : 'Assigned work unavailable.'}
                     />
 
                     <SectionMessage
@@ -576,7 +577,7 @@ const MissionControlApp = () => {
                         </Stack>
                       ) : (
                         <Text>
-                          No recent Confluence pages returned from Teamwork Graph for this user.
+                          {teamGraph.available?.userPages ? 'No pages returned.' : 'Pages unavailable.'}
                         </Text>
                       )}
                     </SectionMessage>

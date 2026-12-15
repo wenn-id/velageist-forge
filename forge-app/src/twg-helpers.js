@@ -1,6 +1,5 @@
 /**
  * Pure ARI builders and Teamwork Graph GraphQL response normalizers.
- * Field shapes verified against https://velageist.atlassian.net/gateway/api/graphql/twg/schema.
  */
 
 export function buildJiraIssueAri(cloudId, issueId) {
@@ -45,7 +44,7 @@ export function normalizeDevArtifact(node) {
         kind: 'branch',
         id: node.id,
         title: node.name || node.displayName || 'Branch',
-        status: 'ACTIVE',
+        status: 'UNKNOWN',
         url: node.url || '',
       };
     case 'ExternalCommit':
@@ -61,7 +60,7 @@ export function normalizeDevArtifact(node) {
         kind: 'build',
         id: node.id,
         title: node.displayName || (node.buildNumber ? `Build #${node.buildNumber}` : 'Build'),
-        status: node.state || 'UNKNOWN',
+        status: node.buildState || node.state || 'UNKNOWN',
         url: node.url || '',
       };
     case 'ExternalDeployment':
@@ -69,7 +68,7 @@ export function normalizeDevArtifact(node) {
         kind: 'deployment',
         id: node.id,
         title: node.displayName || node.label || 'Deployment',
-        status: node.state || 'UNKNOWN',
+        status: node.deploymentState || node.state || 'UNKNOWN',
         url: node.url || '',
       };
     case 'ExternalRepository':
@@ -102,7 +101,7 @@ export function normalizeIssueGraphData({ echoOk, issueData, userData, errors = 
     }));
 
   const hierarchy = edgeNodes(issueData?.jiraWorkItemHierarchy)
-    .filter((n) => n.__typename === 'JiraWorkItem' || n.key)
+    .filter((n) => n.key && (!n.__typename || n.__typename === 'JiraWorkItem'))
     .map((w) => ({
       id: w.id,
       key: w.key || '',
@@ -151,17 +150,22 @@ export function normalizeIssueGraphData({ echoOk, issueData, userData, errors = 
     assignedWork.length +
     userPages.length;
 
-  const hasAuthError = isAuthOrConsentError(errors);
-  const status = hasAuthError
-    ? 'consent-needed'
-    : echoOk && errors.length === 0
-      ? 'connected'
-      : echoOk || totalConnectedNodes > 0
-        ? 'partial'
-        : 'unavailable';
+  const available = {
+    goals: Array.isArray(issueData?.jiraWorkItemGoals?.edges),
+    hierarchy: Array.isArray(issueData?.jiraWorkItemHierarchy?.edges),
+    devArtifacts: Array.isArray(issueData?.jiraWorkItemDevelopmentArtifacts?.edges),
+    teams: Array.isArray(userData?.atlassianUserInTeams?.edges),
+    assignedWork: Array.isArray(userData?.atlassianUserAssignedJiraWorkItems?.edges),
+    userPages: Array.isArray(userData?.atlassianUserContent?.edges),
+  };
+  let status = totalConnectedNodes ? 'connected' : 'empty';
+  if (!Object.values(available).some(Boolean)) status = 'unavailable';
+  else if (errors.length || !echoOk) status = 'partial';
+  if (isAuthOrConsentError(errors)) status = 'consent-needed';
 
   return {
     status,
+    available,
     echoOk: Boolean(echoOk),
     goals,
     hierarchy,
@@ -171,6 +175,8 @@ export function normalizeIssueGraphData({ echoOk, issueData, userData, errors = 
     userPages,
     counts: {
       totalConnectedNodes,
+      issueNodes: available.goals && available.hierarchy && available.devArtifacts
+        ? goals.length + hierarchy.length + devArtifacts.length : null,
       goals: goals.length,
       hierarchy: hierarchy.length,
       devArtifacts: devArtifacts.length,
@@ -191,4 +197,19 @@ export function normalizeConfluenceGraphData(pageData) {
       status: p.status || 'current',
       url: p.webUrl || '',
     }));
+}
+
+/** Only issue relationships can inform the overlap check. Viewer data stays private. */
+export function graphPreflight(graph) {
+  const relatedKeys = [...new Set((graph?.hierarchy || []).map(row => row.key).filter(Boolean))];
+  const status = graph?.available?.hierarchy
+    ? (relatedKeys.length ? 'connected' : 'empty')
+    : graph?.status === 'consent-needed' ? 'consent-needed' : 'unavailable';
+  const guidance = {
+    connected: 'Check ' + relatedKeys.join(', ') + ' for overlapping work before creating tasks.',
+    empty: 'No related work returned. Continue with the Jira risk assessment.',
+    'consent-needed': 'Check Graph permissions. Continue with Jira while access is pending.',
+    unavailable: 'Related work could not be checked. Review Jira links manually.',
+  };
+  return { source: 'Teamwork Graph · jiraWorkItemHierarchy', status, relatedKeys, guidance: guidance[status] };
 }

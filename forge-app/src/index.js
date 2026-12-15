@@ -1,3 +1,4 @@
+import { graphPreflight } from './twg-helpers';
 import crypto from 'node:crypto';
 import { issueSessions, mutateSession, recentSessions, sessionView } from './sessions';
 import Resolver from '@forge/resolver';
@@ -96,8 +97,19 @@ export async function getIssueContextBundle(payload, options = {}) {
   ]);
 
   const issue = stripRawAdf(rawIssue);
+  // The issue panel fetches Graph separately so a slow request cannot block Jira.
+  const cloudId = options?.cloudId || payload?.context?.cloudId;
+  let graphReview;
+  if (!options.useAppAuth && cloudId && issue.issueId) {
+    try {
+      graphReview = graphPreflight(await fetchTeamworkGraphContext({ cloudId, issueId: issue.issueId }));
+    } catch {
+      graphReview = graphPreflight(null);
+    }
+  }
   return {
     issue,
+    ...(graphReview && { graphReview }),
     ...sessionView(sessions),
     policy,
     velageistDispatchPrompt: buildVelageistPrompt(issue),
@@ -452,7 +464,6 @@ export async function getTeamworkGraphContext(payload = {}, context = {}) {
         discoverConfluence: false,
       });
       if (!issueId && details.issueId) issueId = details.issueId;
-      if (!accountId && details.assigneeAccountId) accountId = details.assigneeAccountId;
     } catch {
       // Proceed with whatever ARI inputs are already available.
     }
@@ -538,7 +549,7 @@ panelResolver.define('getGraphContext', async ({ context }) => {
   const issueKey = context?.extension?.issue?.key || '';
   const cloudId = context?.cloudId || '';
   let issueId = context?.extension?.issue?.id ? String(context.extension.issue.id) : '';
-  let accountId = context?.accountId || '';
+  const accountId = context?.accountId || '';
 
   if (issueKey && !issueId) {
     try {
@@ -547,7 +558,6 @@ panelResolver.define('getGraphContext', async ({ context }) => {
         discoverConfluence: false,
       });
       if (details.issueId) issueId = details.issueId;
-      if (!accountId && details.assigneeAccountId) accountId = details.assigneeAccountId;
     } catch {
       // Fallback to user-level Teamwork Graph data if issue id lookup fails.
     }

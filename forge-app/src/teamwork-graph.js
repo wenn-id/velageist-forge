@@ -83,14 +83,14 @@ const ISSUE_DEV_ARTIFACTS_QUERY = `
             id
             buildNumber
             displayName
-            state
+            buildState: state
             url
           }
           ... on ExternalDeployment {
             id
             displayName
             label
-            state
+            deploymentState: state
             url
           }
           ... on ExternalRepository {
@@ -184,16 +184,15 @@ async function runUserGraphQuery(query, variables, operationName) {
   try {
     const res = await api.asUser().requestTeamworkGraph(query, variables, operationName);
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
       return {
         ok: false,
         data: null,
-        error: `${operationName}: HTTP ${res.status}${text ? ` ${text.slice(0, 140)}` : ''}`,
+        error: `${operationName}: HTTP ${res.status}`,
       };
     }
     const json = await res.json();
     const gqlErrors = Array.isArray(json?.errors)
-      ? json.errors.map((e) => `${operationName}: ${e.message || 'GraphQL error'}`)
+      ? json.errors.map(e => `${operationName}: ${isAuthOrConsentError([e.message, e.extensions?.code]) ? 'permission required' : 'GraphQL error'}`)
       : [];
     return {
       ok: gqlErrors.length === 0,
@@ -204,7 +203,7 @@ async function runUserGraphQuery(query, variables, operationName) {
     return {
       ok: false,
       data: null,
-      error: `${operationName}: ${err?.message || 'Teamwork Graph call failed'}`,
+      error: `${operationName}: ${isAuthOrConsentError([err?.message, err?.status]) ? 'permission required' : 'Teamwork Graph call failed'}`,
     };
   }
 }
@@ -226,48 +225,28 @@ export async function fetchTeamworkGraphContext({ cloudId, issueId, accountId })
   const userData = {};
 
   const jobs = [];
+  function collect(query, variables, operation, field, target) {
+    jobs.push(runUserGraphQuery(query, variables, operation).then(result => {
+      const connection = result.data?.[field];
+      if (result.ok && Array.isArray(connection?.edges)) {
+        target[field] = connection;
+      } else {
+        errors.push(result.error || operation + ': missing connection');
+      }
+    }));
+  }
   if (issueAri) {
-    jobs.push(
-      runUserGraphQuery(ISSUE_GOALS_QUERY, { issueAri }, 'velageist_issueGoals').then((r) => {
-        if (r.data?.jiraWorkItemGoals) issueData.jiraWorkItemGoals = r.data.jiraWorkItemGoals;
-        if (r.error) errors.push(r.error);
-      }),
-      runUserGraphQuery(ISSUE_HIERARCHY_QUERY, { issueAri }, 'velageist_issueHierarchy').then((r) => {
-        if (r.data?.jiraWorkItemHierarchy) issueData.jiraWorkItemHierarchy = r.data.jiraWorkItemHierarchy;
-        if (r.error) errors.push(r.error);
-      }),
-      runUserGraphQuery(ISSUE_DEV_ARTIFACTS_QUERY, { issueAri }, 'velageist_issueDevArtifacts').then(
-        (r) => {
-          if (r.data?.jiraWorkItemDevelopmentArtifacts) {
-            issueData.jiraWorkItemDevelopmentArtifacts = r.data.jiraWorkItemDevelopmentArtifacts;
-          }
-          if (r.error) errors.push(r.error);
-        }
-      )
-    );
+    collect(ISSUE_GOALS_QUERY, { issueAri }, 'velageist_issueGoals', 'jiraWorkItemGoals', issueData);
+    collect(ISSUE_HIERARCHY_QUERY, { issueAri }, 'velageist_issueHierarchy', 'jiraWorkItemHierarchy', issueData);
+    collect(ISSUE_DEV_ARTIFACTS_QUERY, { issueAri }, 'velageist_issueDevArtifacts', 'jiraWorkItemDevelopmentArtifacts', issueData);
+  } else if (issueId) {
+    errors.push('Missing Jira site context');
   }
-
   if (userAri) {
-    jobs.push(
-      runUserGraphQuery(USER_TEAMS_QUERY, { userAri }, 'velageist_userTeams').then((r) => {
-        if (r.data?.atlassianUserInTeams) userData.atlassianUserInTeams = r.data.atlassianUserInTeams;
-        if (r.error) errors.push(r.error);
-      }),
-      runUserGraphQuery(USER_ASSIGNED_WORK_QUERY, { userAri }, 'velageist_userAssignedWork').then(
-        (r) => {
-          if (r.data?.atlassianUserAssignedJiraWorkItems) {
-            userData.atlassianUserAssignedJiraWorkItems = r.data.atlassianUserAssignedJiraWorkItems;
-          }
-          if (r.error) errors.push(r.error);
-        }
-      ),
-      runUserGraphQuery(USER_CONTENT_QUERY, { userAri }, 'velageist_userContent').then((r) => {
-        if (r.data?.atlassianUserContent) userData.atlassianUserContent = r.data.atlassianUserContent;
-        if (r.error) errors.push(r.error);
-      })
-    );
+    collect(USER_TEAMS_QUERY, { userAri }, 'velageist_userTeams', 'atlassianUserInTeams', userData);
+    collect(USER_ASSIGNED_WORK_QUERY, { userAri }, 'velageist_userAssignedWork', 'atlassianUserAssignedJiraWorkItems', userData);
+    collect(USER_CONTENT_QUERY, { userAri }, 'velageist_userContent', 'atlassianUserContent', userData);
   }
-
   await Promise.all(jobs);
 
   return {
@@ -289,9 +268,10 @@ export async function fetchConfluenceLinkedGraph({ cloudId, pageId }) {
     { pageAri },
     'velageist_pageLinkedPages'
   );
-  const linkedPages = normalizeConfluenceGraphData(res.data);
-  const status = res.ok
-    ? 'connected'
+  const valid = res.ok && Array.isArray(res.data?.confluencePageLinkedConfluencePages?.edges);
+  const linkedPages = valid ? normalizeConfluenceGraphData(res.data) : [];
+  const status = valid
+    ? (linkedPages.length ? 'connected' : 'empty')
     : res.error && isAuthOrConsentError([res.error])
       ? 'consent-needed'
       : 'unavailable';

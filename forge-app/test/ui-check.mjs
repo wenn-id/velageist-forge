@@ -106,3 +106,24 @@ const denied = byline();
 assert.match(text(denied), /Check page access/);
 await nodes(denied).find((n) => n.type === 'Button' && text(n) === 'Refresh').props.onClick();
 assert.equal(invocations.at(-1)[0], 'getBylineData');
+
+for (const [status, hint] of [
+  ['empty', 'No related work returned'],
+  ['consent-needed', 'Check Graph permissions'],
+  ['unavailable', 'Review Jira links manually'],
+  ['connected', 'Check DEMO-10 for overlapping work'],
+]) {
+  const available = ['connected','empty'].includes(status);
+  const graph = {
+    status, available: { hierarchy: available },
+    hierarchy: status === 'connected' ? [{key: 'DEMO-10', status:'Idea'}] : [],
+  };
+  state = ['', { sessions: [], issue: { issueKey: 'DEMO-5', risk: {riskLevel:'low', riskScore:15} } }, false, graph, false];
+  const view = panel();
+  assert.ok(text(view).includes(hint));
+  assert.ok(text(view).includes('15/100'));
+  const dispatch = JSON.parse(nodes(view).find(n => n.type === 'CodeBlock' && n.props.language === 'json').props.text);
+  assert.equal(dispatch.graphReview.status, status);
+  assert.equal(dispatch.riskLevel, 'low');
+  assert.equal(dispatch.graphReview.relatedKeys.length, status === 'connected' ? 1 : 0);
+}

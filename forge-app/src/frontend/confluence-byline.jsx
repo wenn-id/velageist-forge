@@ -37,6 +37,7 @@ const GRAPH_STATUS_APPEARANCE = {
 
 const GRAPH_STATUS_LABEL = {
   connected: 'CONNECTED',
+  empty: 'EMPTY',
   'consent-needed': 'CONSENT NEEDED',
   unavailable: 'UNAVAILABLE',
   skipped: 'SKIPPED',
@@ -223,7 +224,7 @@ const ConfluenceBylineApp = () => {
                   </Inline>
                 ))}
               </Stack>
-            ) : graphInfo.status === 'connected' ? (
+            ) : graphInfo.status === 'empty' ? (
               <Text>No linked Confluence pages discovered via Teamwork Graph for this page.</Text>
             ) : (
               <Text>

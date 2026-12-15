@@ -266,7 +266,7 @@ describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
     });
     assert.equal(branch.kind, 'branch');
     assert.equal(branch.title, 'chat/kan-1-twg');
-    assert.equal(branch.status, 'ACTIVE');
+    assert.equal(branch.status, 'UNKNOWN');
 
     const commit = normalizeDevArtifact({
       __typename: 'ExternalCommit',
@@ -363,7 +363,7 @@ describe('Velageist Forge v5 — Atlassian Teamwork Graph Helpers', () => {
       userData: {},
       errors: ['velageist_issueGoals: timeout contacting upstream service'],
     });
-    assert.equal(partial.status, 'partial');
+    assert.equal(partial.status, 'unavailable');
 
     const unavailable = normalizeIssueGraphData({
       echoOk: false,
